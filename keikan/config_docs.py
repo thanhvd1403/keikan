@@ -62,7 +62,7 @@ KEYS: dict[str, str] = {
     "worker.tick_seconds": "How often the worker looks for a claimed job.",
     "worker.lease_minutes": "How long a claim on a job lasts before another worker may take over.",
     "worker.heartbeat_seconds": "How often the running worker renews its lease.",
-    "worker.job_dir": "Scratch space for per-job files and the sandbox copy; removed when the job ends.",
+    "worker.job_dir": "Per-job scratch and sandbox copy; relative paths sit beside the database.",
 
     # llm
     "llm.base_url": "OpenAI-compatible endpoint; OpenCode Go is the default gateway.",
@@ -98,7 +98,7 @@ KEYS: dict[str, str] = {
     "scan.rules_dir": "Extra ast-grep rules; empty uses the bundled pack in keikan/rules.",
     "scan.timeout_s": "Kill a scanner run after this many seconds.",
     "scan.max_repo_mb": "Skip repositories bigger than this.",
-    "scan.cache_dir": "Where fetched repository tarballs are cached.",
+    "scan.cache_dir": "Where fetched repository tarballs are cached; relative paths sit beside the database.",
     "scan.cache_cap_mb": "Evict old cached tarballs above this total size.",
     "scan.max_findings": "Stop collecting candidates after this many per scan.",
     "scan.min_available_mb": "Refuse to start a scan when free disk drops below this.",

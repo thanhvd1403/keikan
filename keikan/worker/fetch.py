@@ -84,7 +84,7 @@ def _path() -> str:
 
 # ---------------------------------------------------------------- cache
 def _cache_dir(conn: sqlite3.Connection, target, sha: str) -> pathlib.Path:
-    base = pathlib.Path(str(cfg.get(conn, "scan.cache_dir") or "var/cache/repos")).resolve()
+    base = cfg.path(conn, "scan.cache_dir").resolve()
     return base / target["host"] / target["owner"] / target["repo"] / sha[:16]
 
 

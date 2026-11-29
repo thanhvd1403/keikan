@@ -7,6 +7,7 @@ honest. Defaults live here (not in SQL) so a fresh DB is fully functional.
 from __future__ import annotations
 
 import json
+import pathlib
 import sqlite3
 from typing import Any
 
@@ -147,6 +148,24 @@ def get(conn: sqlite3.Connection, key: str, fallback: Any = None) -> Any:
         return json.loads(row["value"])
     except json.JSONDecodeError:
         return DEFAULTS.get(key, fallback)
+
+
+def path(conn: sqlite3.Connection, key: str) -> pathlib.Path:
+    """A filesystem setting, with relative values anchored to the state directory.
+
+    Defaults are relative ("var/jobs") so a dev checkout stays self-contained. On the
+    VM the database is /var/lib/keikan/state.db, so the job dirs and the repo cache
+    land beside it — the one tree the systemd units allow the worker to write.
+    """
+    value = str(get(conn, key) or "")
+    p = pathlib.Path(value)
+    if p.is_absolute():
+        return p
+    row = conn.execute("PRAGMA database_list").fetchone()  # (seq, name, file)
+    file = (row[2] if row else "") or ""
+    if not file:
+        return p
+    return pathlib.Path(file).resolve().parent / p
 
 
 def set_value(conn: sqlite3.Connection, key: str, value: Any, actor: str = "user") -> None:

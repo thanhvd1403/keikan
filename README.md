@@ -149,6 +149,14 @@ every child it spawns (bwrap, ast-grep, the agent shell). If a `systemd-run --sc
 probe succeeds, the sandbox gets its own cap instead. Either way the worker refuses to
 start a scan when `MemAvailable` drops below 220 MB.
 
+Disk is the other half of the budget. The base rootfs is ~350 MB; every job copies it into
+`worker.job_dir` and deletes it at the end, and `scan.cache_dir` holds checkouts up to
+`scan.cache_cap_mb`. Both are relative to the directory holding `state.db`, i.e.
+`/var/lib/keikan/jobs` and `/var/lib/keikan/cache/repos` on the VM. The copy is refused
+below `sandbox.min_free_mb` (1500 MB), so leave that much headroom on that partition — if
+it ever runs out, triage loses its shell but keeps read/grep/write/edit and the job
+still finishes.
+
 ## Editing on the VM
 
 ```bash

@@ -154,13 +154,13 @@ def describe(conn: sqlite3.Connection) -> dict:
 
 # ---------------------------------------------------------------- paths
 def job_dir(conn: sqlite3.Connection, job_id: int) -> pathlib.Path:
-    base = pathlib.Path(str(cfg.get(conn, "worker.job_dir") or "var/jobs")).resolve()
+    base = cfg.path(conn, "worker.job_dir").resolve()
     return base / str(int(job_id))
 
 
 def _guard(conn: sqlite3.Connection, path: pathlib.Path) -> pathlib.Path:
     """Refuse to touch anything outside the configured job directory."""
-    base = pathlib.Path(str(cfg.get(conn, "worker.job_dir") or "var/jobs")).resolve()
+    base = cfg.path(conn, "worker.job_dir").resolve()
     resolved = path.resolve()
     if resolved != base and base not in resolved.parents:
         raise SandboxError(f"refusing to delete outside {base}: {resolved}")
@@ -196,7 +196,17 @@ def create_env(conn: sqlite3.Connection, job_id: int,
         else:
             rootfs = root / "root"
             if not rootfs.is_dir():
-                _copy_rootfs(conn, base, rootfs)
+                try:
+                    _copy_rootfs(conn, base, rootfs)
+                except SandboxError as exc:
+                    # Disk pressure is not a job failure: triage still has read/grep/
+                    # write/edit, and only the agent's shell is lost. Copying a broken
+                    # partial tree would be worse, so remove it and report no bash.
+                    log.warning("sandbox copy skipped: %s", exc)
+                    from ..fsutil import rmtree
+
+                    rmtree(rootfs)
+                    rootfs = None
     elif name == "local":
         log.warning(local.warn())
 
@@ -254,7 +264,7 @@ def sweep(conn: sqlite3.Connection) -> int:
     A killed worker leaves a 300 MB rootfs behind; on a 20 GB disk that is not an
     emergency, but it is exactly the kind of leak that only shows up months later.
     """
-    base = pathlib.Path(str(cfg.get(conn, "worker.job_dir") or "var/jobs"))
+    base = cfg.path(conn, "worker.job_dir")
     if not base.is_dir():
         return 0
     live = {row["work_env"] for row in conn.execute(
@@ -275,7 +285,7 @@ def sweep(conn: sqlite3.Connection) -> int:
 
 
 def disk_usage(conn: sqlite3.Connection) -> dict:
-    base = pathlib.Path(str(cfg.get(conn, "worker.job_dir") or "var/jobs"))
+    base = cfg.path(conn, "worker.job_dir")
     total = 0
     if base.is_dir():
         for dirpath, _dirnames, filenames in os.walk(base):

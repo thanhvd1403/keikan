@@ -214,7 +214,7 @@ def _gitleaks(conn: sqlite3.Connection, job_id: int, repo: pathlib.Path,
     exe = binary("gitleaks")
     if not exe:
         return [], None, [], "gitleaks not installed"
-    cache = pathlib.Path(str(cfg.get(conn, "scan.cache_dir") or "var/cache/repos"))
+    cache = cfg.path(conn, "scan.cache_dir")
     out_dir = (cache.parent / "scan").resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     report_name = f"gitleaks-{job_id}.json"
