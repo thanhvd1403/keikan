@@ -8,6 +8,7 @@ worker that stopped an hour ago are all *degraded*, and each has a different fix
 from __future__ import annotations
 
 import os
+import pathlib
 import shutil
 import sqlite3
 import time
@@ -130,9 +131,26 @@ def runtime(conn: sqlite3.Connection) -> dict:
     }
 
 
+def _worker_unit_installed() -> bool:
+    """The worker unit's MemoryMax is the cap when systemd-run --scope is unavailable."""
+    return any(pathlib.Path(p).exists() for p in (
+        "/etc/systemd/system/keikan-worker.service",
+        "/usr/lib/systemd/system/keikan-worker.service",
+        "/lib/systemd/system/keikan-worker.service",
+    ))
+
+
 def doctor(conn: sqlite3.Connection) -> list[tuple[str, bool, str]]:
     """(label, ok, detail) rows for the CLI."""
     rt = runtime(conn)
+    caps = rt["sandbox"]["caps"]
+    capped = caps != "none" or _worker_unit_installed()
+    if caps != "none":
+        cap_detail = f"systemd-run scope ({caps})"
+    elif _worker_unit_installed():
+        cap_detail = "covered by keikan-worker.service MemoryMax=300M"
+    else:
+        cap_detail = "no cap: no systemd-run scope and no worker unit"
     rows = [
         ("database", True, rt["db"]),
         ("worker", rt["worker"]["ok"], rt["worker"].get("why") or rt["worker"].get("id", "")),
@@ -145,9 +163,7 @@ def doctor(conn: sqlite3.Connection) -> list[tuple[str, bool, str]]:
          f"{rt['sandbox']['backend']} - rootfs "
          f"{'ready' if rt['sandbox']['rootfs_ready'] else 'missing'}"
          + (f" - {rt['sandbox']['error']}" if rt["sandbox"]["error"] else "")),
-        ("memory cap", rt["sandbox"]["caps"] != "none",
-         f"systemd-run scope ({rt['sandbox']['caps']})" if rt["sandbox"]["caps"] != "none"
-         else "service MemoryMax covers the worker tree"),
+        ("memory cap", capped, cap_detail),
         ("disk", rt["free_mb"] > 1000, f"{rt['free_mb']} MB free"),
     ]
     return rows

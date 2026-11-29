@@ -84,9 +84,12 @@ cd /opt/keikan && sudo ops/mkrootfs.sh   # one-time: sandbox base tree (~350 MB,
 
 sudo install -d -m 700 /etc/keikan
 sudo tee /etc/keikan/env >/dev/null <<'EOF'
-OPENCODE_API_KEY=sk-...
-# KEIKAN_GITHUB_TOKEN=ghp_...        optional, raises the search rate limit
-# KEIKAN_TELEGRAM_TOKEN=...          optional, phone notifications
+# Both units read this file. Add the key, then restart:
+#   OPENCODE_API_KEY=sk-...
+# Optional:
+#   KEIKAN_GITHUB_TOKEN=ghp_...      raises the GitHub search limit (10 -> 30/min)
+#   KEIKAN_TELEGRAM_TOKEN=...
+#   KEIKAN_NTFY_TOPIC=...
 EOF
 sudo chmod 600 /etc/keikan/env
 
@@ -94,17 +97,57 @@ sudo cp ops/keikan-web.service ops/keikan-worker.service \
         ops/keikan-update.service ops/keikan-update.path /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now keikan-web keikan-worker keikan-update.path
+```
+
+Both services read `/etc/keikan/env` (`EnvironmentFile=`): the pump asks "is there a
+usable LLM?" before it starts anything, so the web process needs the same key as the
+worker. systemd reads the file as root; it never reaches the browser. Add the real key
+with `sudoedit /etc/keikan/env` and `systemctl restart keikan-web keikan-worker`. Until
+then the dashboard says **LLM STOPPED** and starts nothing — deliberately, so no scan is
+run that could never be triaged.
+
+### Verify
+
+```bash
+systemctl is-active keikan-web keikan-worker keikan-update.path
+curl -fsS http://127.0.0.1:8765/healthz
+curl -fsS http://127.0.0.1:8765/ | grep -o 'llm \(ready\|not configured\)' | head -1
 sudo -u keikan env KEIKAN_DB=/var/lib/keikan/state.db \
   /opt/keikan/.venv/bin/python -m keikan doctor
 ```
 
-`doctor` should end with every row `ok` except `gitleaks` (optional). For any manual
-command, pass the database explicitly or export it in your shell:
+- `database`, `ast-grep`, `sandbox`, `memory cap`, `disk` must be `ok`; `gitleaks` is
+  optional. `memory cap` is `ok` because `keikan-worker.service`'s `MemoryMax=300M`
+  covers the worker tree when `systemd-run --scope` is not available to a non-root
+  service.
+- `doctor`'s `llm` row reads the *calling shell's* environment, not the unit's: run it
+  with the key exported if you want it green. The dashboard line above is the real
+  check (`llm ready` means the deployed service has the key).
+- `worker` must be `up` within a few seconds of `enable --now`. If it shows "last seen",
+  read `journalctl -u keikan-worker -n 50`.
+
+For any manual command, pass the database explicitly or export it in your shell:
 
 ```bash
 export KEIKAN_DB=/var/lib/keikan/state.db
 sudo -u keikan -E /opt/keikan/.venv/bin/python -m keikan doctor
 ```
+
+### Installing with an agent
+
+The block above is non-interactive apart from `sudo` and one secret. An installer should
+ask the operator for `OPENCODE_API_KEY`; leaving a placeholder in `/etc/keikan/env` is
+worse than leaving it empty, because the gate would see a key, start scans, and every
+call would fail with 401.
+
+- Assume a **fresh** box. If `/opt/keikan` already exists, inspect it instead of cloning
+  over it, and do not overwrite `/var/lib/keikan/state.db`.
+- Ubuntu 24.04 is the tested target; check `python3 -V` is 3.12+. Debian 12 is not.
+- Never set `sandbox.backend=local` or `sandbox.allow_local=true` on the VM.
+- Install is done when the three units are `active`, `/healthz` returns `"ok":true`, the
+  dashboard says `llm ready`, and `doctor` reports `sandbox bwrap - rootfs ready`.
+- A fresh database has **unlimited** spend windows (`llm.limit_*` = 0). Tell the operator
+  to set `0.5 / 1 / 2` on `/config` before leaving it alone.
 
 Add a 2 GB swapfile first. Without it the box will OOM-kill the dashboard the moment a
 scanner misbehaves, and you will not be able to SSH in to find out why.

@@ -13,6 +13,10 @@ WorkingDirectory=/opt/keikan
 Environment=KEIKAN_DB=/var/lib/keikan/state.db
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
+# The pump asks "is there a usable LLM?" before it starts anything, so the web process
+# needs the same key the worker uses. systemd reads the file as root, then drops the
+# value into the service environment; the browser never sees it.
+EnvironmentFile=-/etc/keikan/env
 
 # Apply pending migrations on every start, so `git pull && systemctl restart` is enough.
 ExecStartPre=/opt/keikan/.venv/bin/python -m keikan init
