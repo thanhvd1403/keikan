@@ -1,0 +1,154 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}keikan — {{ finding.rule_id }} in {{ finding.owner }}/{{ finding.repo }}{% endblock %}
+{% block body %}
+{% set band = finding.confidence|conf %}
+
+<p class="sub"><a href="/findings">← findings</a> · <a href="/targets/{{ finding.target_id }}">{{ finding.owner }}/{{ finding.repo }}</a></p>
+
+<header class="target-head">
+  <div class="target-title">
+    <h1><span>{{ finding.message or finding.rule_id }}</span></h1>
+    <span class="ext mono">{{ finding.tool }}:{{ finding.rule_id }}</span>
+  </div>
+  <div class="actions">
+    <span class="badge {{ finding.severity }}">{{ finding.severity }}</span>
+    <span class="badge {{ finding.triage_state }}">{{ finding.triage_state }}</span>
+    <span class="tag conf-{{ band.cls }}" title="agent confidence: {{ ((finding.confidence * 100)|round|int ~ '%') if finding.confidence is not none else 'not rated' }}">
+      {{ band.label }}{% if finding.confidence is not none %} · {{ (finding.confidence * 100)|round|int }}%{% endif %}
+    </span>
+  </div>
+</header>
+
+<div class="target-status">
+  <span class="metaline">
+    <span class="mono">{{ finding.path }}{% if finding.line %}:{{ finding.line }}{% endif %}</span>
+    {% if finding.capability %}<span>{{ finding.capability }}</span>{% endif %}
+    {% if finding.cwe %}<span>{{ finding.cwe }}</span>{% endif %}
+    <span>commit {{ (finding.commit_sha or 'unresolved')[:10] }}</span>
+    {% if finding.branch %}<span>{{ finding.branch }}</span>{% endif %}
+    <span>found {{ finding.created_at|ago }}</span>
+    {% if finding.scan_severity and finding.scan_severity != finding.severity %}
+      <span class="muted">scanner said {{ finding.scan_severity }} · agent judged {{ finding.severity }}</span>
+    {% endif %}
+  </span>
+</div>
+
+{% if summary %}
+<section class="panel">
+  <header><h2>Summary</h2>
+    {% if verdicts %}<span class="muted mono">{{ verdicts[0].model }} · {{ verdicts[0].created_at|ago }}</span>{% endif %}
+  </header>
+  <div class="body prose">{{ summary|md }}</div>
+</section>
+{% endif %}
+
+<section class="panel">
+  <header>
+    <h2>How to verify</h2>
+    {% if steps %}<span class="muted mono">{{ steps|length }} step{{ '' if steps|length == 1 else 's' }}</span>{% endif %}
+  </header>
+  <div class="body">
+    {% if steps %}
+      <ol class="steps">
+        {% for step in steps %}<li>{{ step|md }}</li>{% endfor %}
+      </ol>
+    {% elif finding.triage_state == 'reachable' %}
+      <p class="empty">Marked reachable without reproduction steps. Treat the verdict as unproven until someone checks it by hand.</p>
+    {% else %}
+      <p class="empty">No verification steps: this finding was not confirmed as reachable.</p>
+    {% endif %}
+  </div>
+</section>
+
+<section class="panel">
+  <header><h2>Details</h2>
+    <span class="muted mono">{{ 'agent write-up' if finding.confirmed_at else 'no assessment yet' }}</span>
+  </header>
+  <div class="body prose">
+    {% if finding.detail %}
+      {{ finding.detail|md }}
+    {% else %}
+      <p class="empty">The agent has not written an assessment for this finding.</p>
+    {% endif %}
+  </div>
+</section>
+
+<section class="panel">
+  <header><h2>Code</h2>
+    <a href="{{ finding.url }}/blob/{{ finding.commit_sha }}/{{ finding.path }}{% if finding.line %}#L{{ finding.line }}{% endif %}"
+       target="_blank" rel="noreferrer noopener">open on {{ finding.host }} {{ icon('external', 11) }}</a>
+  </header>
+  <div class="body">
+    <p class="sub mono" style="margin-top:0">{{ finding.path }}{% if finding.line %}:{{ finding.line }}{% endif %}</p>
+    {% if finding.snippet %}
+      <pre class="snippet code">{{ finding.snippet }}</pre>
+    {% else %}
+      <p class="empty">The scanner did not record a snippet.</p>
+    {% endif %}
+  </div>
+</section>
+
+{% if evidence %}
+<section class="panel">
+  <header><h2>Evidence</h2>
+    <span class="muted mono">{{ evidence|length }} citation{{ '' if evidence|length == 1 else 's' }}</span>
+  </header>
+  <div class="body flush">
+    <table>
+      <thead><tr><th>location</th><th>note</th></tr></thead>
+      <tbody>
+      {% for e in evidence %}
+        <tr>
+          <td class="mono">{{ e.get('path', '—') }}{% if e.get('line') %}:{{ e.get('line') }}{% endif %}</td>
+          <td class="muted">{{ e.get('note', '') }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+<section class="panel">
+  <header><h2>Triage history</h2>
+    {% if verdicts %}<span class="muted mono">{{ verdicts|length }} verdict{{ '' if verdicts|length == 1 else 's' }}</span>{% endif %}
+  </header>
+  <div class="body flush">
+    {% if verdicts %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>when</th><th>verdict</th><th>confidence</th><th>model</th><th>reason</th></tr></thead>
+        <tbody>
+        {% for v in verdicts %}
+          <tr>
+            <td class="muted mono">{{ v.created_at|ago }}</td>
+            <td><span class="badge {{ v.verdict }}">{{ v.verdict }}</span></td>
+            <td><span class="tag conf-{{ (v.confidence|conf).cls }}">{{ (v.confidence|conf).label }}</span></td>
+            <td class="mono muted">{{ v.model }}</td>
+            <td class="muted">{{ v.reason or '—' }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p class="empty">No verdict yet. The agent has not looked at this finding.</p>
+    {% endif %}
+  </div>
+</section>
+
+<section class="panel">
+  <header><h2>Run</h2></header>
+  <div class="body">
+    <dl class="kv">
+      <dt>job</dt><dd><a href="/targets/{{ finding.target_id }}">#{{ finding.job_id }}</a> · {{ finding.job_state }}</dd>
+      <dt>commit</dt><dd class="mono">{{ finding.commit_sha or 'unresolved' }}</dd>
+      <dt>branch</dt><dd class="mono">{{ finding.branch or '—' }}</dd>
+      <dt>finished</dt><dd>{{ finding.job_at|ts if finding.job_at else '—' }}</dd>
+      <dt>agent summary</dt><dd>{{ finding.agent_summary or '—' }}</dd>
+    </dl>
+  </div>
+</section>
+
+{% endblock %}

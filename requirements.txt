@@ -1,0 +1,10 @@
+# Dashboard only. The worker adds httpx + the ast-grep binary.
+# Pin exact versions in production with: pip freeze > requirements.lock
+starlette>=0.37
+uvicorn>=0.30
+jinja2>=3.1
+
+# --- worker (pip install -r requirements.txt would pull these too) ------------
+# They are listed here so a fresh VM has one install command, not two.
+httpx>=0.28
+ast-grep-cli>=0.36

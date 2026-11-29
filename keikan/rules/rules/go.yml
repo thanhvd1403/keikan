@@ -1,0 +1,43 @@
+id: go-exec-command
+language: Go
+severity: warning
+message: exec.Command builds an external command
+metadata: {severity: medium, capability: command-injection, cwe: CWE-78}
+rule:
+  pattern: exec.Command($NAME, $$$ARGS)
+---
+id: go-tls-insecure
+language: Go
+severity: warning
+message: InsecureSkipVerify disables certificate validation
+metadata: {severity: medium, capability: tls, cwe: CWE-295}
+rule:
+  kind: keyed_element
+  regex: "InsecureSkipVerify\\s*:\\s*true"
+---
+id: go-template-html
+language: Go
+severity: warning
+message: template.HTML marks a string as trusted markup
+metadata: {severity: medium, capability: xss, cwe: CWE-79}
+rule:
+  pattern: template.HTML($X)
+---
+id: go-weak-hash
+language: Go
+severity: warning
+message: MD5/SHA1 are not collision resistant
+metadata: {severity: low, capability: weak-crypto, cwe: CWE-328}
+rule:
+  any:
+    - pattern: md5.New()
+    - pattern: md5.Sum($X)
+    - pattern: sha1.New()
+---
+id: go-filepath-join-request
+language: Go
+severity: warning
+message: Filesystem path built from request data
+metadata: {severity: medium, capability: path-traversal, cwe: CWE-22}
+rule:
+  pattern: filepath.Join($BASE, $REQ.PathValue($NAME))

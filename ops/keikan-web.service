@@ -1,0 +1,53 @@
+[Unit]
+Description=keikan dashboard (loopback only; reach it over Tailscale)
+Documentation=file:/opt/keikan/DESIGN.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=keikan
+Group=keikan
+WorkingDirectory=/opt/keikan
+
+Environment=KEIKAN_DB=/var/lib/keikan/state.db
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+# Apply pending migrations on every start, so `git pull && systemctl restart` is enough.
+ExecStartPre=/opt/keikan/.venv/bin/python -m keikan init
+ExecStart=/opt/keikan/.venv/bin/python -m keikan web --host 127.0.0.1 --port 8765
+Restart=always
+RestartSec=5s
+TimeoutStopSec=10s
+
+# Hard memory ceiling: a runaway request must not take SSH down with it.
+MemoryHigh=140M
+MemoryMax=160M
+TasksMax=32
+
+# Least privilege.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+# Only the state directory is writable. The code tree is read-only to the service.
+StateDirectory=keikan
+ReadWritePaths=/var/lib/keikan
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=keikan-web
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}keikan — queue{% endblock %}
+
+{% macro action(id, op, icon_name, label, next_path, cls="") -%}
+<form class="act" method="post" action="/queue/action">
+  <input type="hidden" name="id" value="{{ id }}">
+  <input type="hidden" name="op" value="{{ op }}">
+  <input type="hidden" name="next" value="{{ next_path }}">
+  <button class="{{ cls }}" title="{{ label }}" aria-label="{{ label }}">{{ icon(icon_name) }}</button>
+</form>
+{%- endmacro %}
+
+{#
+  Exactly one item can run, so there are only two states worth showing:
+    pause   this job is running right now
+    play    everything else — queued, paused, scanned before, or never started.
+            Play always means the same thing: move to the top and run now.
+#}
+{% macro primary(t, next_path) -%}
+  {% if t.job_state in ('claimed','fetching','scanning','triaging','reporting') and not t.job_hold_at %}
+    {{ action(t.id, 'pause', 'pause', 'Pause — hold this scan', next_path, 'is-running') }}
+  {% else %}
+    {{ action(t.id, 'play', 'play', 'Start — move to the top of the Prioritized Queue and run now', next_path, 'is-play') }}
+  {% endif %}
+{%- endmacro %}
+
+{#
+  Slot 1 (position) is always present so every row has exactly four grid cells.
+  Omitting it is what shifted the deferred list into the wrong columns.
+#}
+{% macro row(t, num, mode, next_path, running=None, blocked=None, first=False, last=False) -%}
+<li class="qitem {{ mode }}" data-id="{{ t.id }}">
+  {% if mode == 'board' %}
+    {% if num is not none %}
+      {% set label = 'Queue position ' ~ num ~ ' — drag to reorder' %}
+    {% elif t.id == running %}
+      {% set label = 'Running now' %}
+    {% else %}
+      {% set label = 'Not in line to run' %}
+    {% endif %}
+    {# the number is the drag handle; the row is also draggable from it alone #}
+    <button class="qnum{% if t.id == running %} is-running-now{% endif %}" data-drag type="button"
+            title="{{ label }}" aria-label="{{ label }}">
+      <span class="num">{% if num is not none %}{{ num }}{% elif t.id == running %}▶{% else %}—{% endif %}</span>
+    </button>
+  {% else %}
+    <span class="qnum is-static" aria-hidden="true">—</span>
+  {% endif %}
+
+  <div class="qmain">
+    <div class="qname-line">
+      <a class="qname" href="/targets/{{ t.id }}">{{ t.owner }}/{{ t.repo }}</a>
+      {% if t.run_branch and t.run_committed_at %}
+        <span class="commit" title="Branch and commit date of the run in progress">{{ t.run_branch }}/{{ t.run_committed_at|ts('%Y-%m-%d') }}</span>
+      {% endif %}
+    </div>
+    <div class="qmeta">
+      <span>{{ t.host }}</span>
+      {% if t.language %}<span>{{ t.language }}</span>{% endif %}
+      {% if t.stars %}<span>{{ t.stars|num }} stars</span>{% endif %}
+      {% if t.has_advisory %}<span class="tag warn">advisory</span>{% endif %}
+      {% if t.bounty_source %}<span class="tag">${{ t.bounty_max_usd|num if t.bounty_max_usd else 'bounty' }}</span>{% endif %}
+      {% if t.job_hold_at %}<span class="tag warn">paused</span>{% endif %}
+      {% if blocked and blocked.get(t.id) %}
+        <span class="tag state-{{ blocked[t.id] }}">{{ blocked[t.id] }}</span>
+      {% endif %}
+      {% if mode == 'deferred' %}<span class="tag">archived {{ t.deferred_at|ago }}</span>{% endif %}
+    </div>
+  </div>
+
+  <div class="qfind">
+    {% if t.reachable %}<span class="badge reachable" title="reachable findings">{{ t.reachable }}</span>{% endif %}
+    {% if t.pending %}<span class="badge" title="awaiting triage">{{ t.pending }}</span>{% endif %}
+  </div>
+
+  <div class="qacts">
+    {% if mode == 'board' %}
+      {{ primary(t, next_path) }}
+      {{ action(t.id, 'defer', 'archive', 'Archive — do not schedule, keep as a candidate', next_path) }}
+      {% if first %}
+        <button type="button" disabled title="Already at the top" aria-label="Already at the top">{{ icon('up') }}</button>
+      {% else %}
+        {{ action(t.id, 'up', 'up', 'Move up', next_path) }}
+      {% endif %}
+      {% if last %}
+        <button type="button" disabled title="Already at the bottom" aria-label="Already at the bottom">{{ icon('down') }}</button>
+      {% else %}
+        {{ action(t.id, 'down', 'down', 'Move down', next_path) }}
+      {% endif %}
+      {% if t.lane == 'user' %}
+        {{ action(t.id, 'unpin', 'pin', 'Pinned — send back to the agent queue', next_path, 'is-pinned') }}
+      {% else %}
+        {{ action(t.id, 'pin', 'pin-outline', 'Add to the bottom of the Prioritized Queue (does not start it)', next_path) }}
+      {% endif %}
+    {% elif mode == 'deferred' %}
+      {{ primary(t, next_path) }}
+      {{ action(t.id, 'undefer', 'restore', 'Un-archive only — back to its queue position', next_path) }}
+      {{ action(t.id, 'remove', 'trash', 'Delete — only archived targets can be deleted', next_path, 'danger') }}
+    {% else %}
+      {{ action(t.id, 'restore', 'restore', 'Restore to the agent queue', next_path) }}
+    {% endif %}
+  </div>
+</li>
+{%- endmacro %}
+
+{% macro board(lane, rows, title, hint, empty, next_path, positions, running=None, blocked=None) -%}
+<section class="board">
+  <header class="board-head">
+    <h2>{{ title }} <span class="pill">{{ rows|length }}</span></h2>
+    <p>{{ hint }}</p>
+  </header>
+  <ul class="qlist" data-sortable data-lane="{{ lane }}">
+    {% for t in rows %}
+      {{ row(t, positions.get(t.id), 'board', next_path, running, blocked, loop.first, loop.last) }}
+    {% else %}
+      <li class="qempty">{{ empty }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{%- endmacro %}
+
+{% block body %}
+
+<h1>Queue</h1>
+<p class="sub">Drag a row, or use the arrows. The running item is always on top; the agent queue feeds the prioritized queue.</p>
+
+<form class="addbar" method="post" action="/queue/add">
+  <input type="hidden" name="next" value="/queue">
+  <input type="text" name="repo" placeholder="owner/repo or URL" aria-label="Repository" required>
+  <button class="icon primary" type="submit" title="Add to the Prioritized Queue" aria-label="Add">{{ icon('plus') }}</button>
+</form>
+
+{{ board('user', user, 'Prioritized Queue',
+         'Always running when it has work. The first unpaused item owns the scan slot.',
+         'Empty. Add a repository above, or pin one from the agent queue.',
+         '/queue', positions, running, blocked) }}
+
+{{ board('agent', agent, 'Agent queue',
+         'Found by recon. The top item is promoted here before it runs.',
+         'Empty. Recon refills this on its next pass.',
+         '/queue', positions, running, blocked) }}
+
+{% if deferred %}
+<details class="fold" id="deferred">
+  <summary>Deferred <span class="pill">{{ deferred|length }}</span></summary>
+  <ul class="qlist">
+    {% for t in deferred %}
+      {{ row(t, none, 'deferred', '/queue', running, blocked) }}
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+
+{% if removed %}
+<details class="fold">
+  <summary>Removed <span class="pill">{{ removed|length }}</span></summary>
+  <ul class="qlist">
+    {% for t in removed %}
+      {{ row(t, none, 'removed', '/queue', running, blocked) }}
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,39 @@
+id: java-runtime-exec
+language: Java
+severity: warning
+message: Runtime.exec runs an external command
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  pattern: Runtime.getRuntime().exec($CMD)
+---
+id: java-object-input
+language: Java
+severity: warning
+message: ObjectInputStream deserialises arbitrary classes
+metadata: {severity: high, capability: deserialization, cwe: CWE-502}
+rule:
+  pattern: new ObjectInputStream($STREAM)
+---
+id: java-sql-concat
+language: Java
+severity: warning
+message: SQL built by concatenation
+metadata: {severity: medium, capability: sqli, cwe: CWE-89}
+rule:
+  pattern: $STMT.executeQuery($A + $B)
+---
+id: java-md5
+language: Java
+severity: warning
+message: MD5 is not collision resistant
+metadata: {severity: low, capability: weak-crypto, cwe: CWE-328}
+rule:
+  pattern: MessageDigest.getInstance("MD5")
+---
+id: java-trust-all
+language: Java
+severity: warning
+message: Empty certificate chain check trusts any certificate
+metadata: {severity: medium, capability: tls, cwe: CWE-295}
+rule:
+  pattern: checkServerTrusted($CHAIN, $AUTH_TYPE)

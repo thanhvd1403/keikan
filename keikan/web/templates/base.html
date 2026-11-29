@@ -1,0 +1,51 @@
+{% from "_icons.html" import icon %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}keikan{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css?v={{ asset_v('style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/">keikan <span class="ver" title="{{ build.title }}">{{ build.label }}</span></a>
+  <nav>
+    <a href="/"           class="{{ 'active' if page == 'dashboard' }}">overview</a>
+    <a href="/queue"      class="{{ 'active' if page == 'queue' }}">queue</a>
+    <a href="/findings"   class="{{ 'active' if page == 'findings' }}">findings</a>
+    <a href="/tokens"     class="{{ 'active' if page == 'tokens' }}">tokens</a>
+    <a href="/config"     class="{{ 'active' if page == 'config' }}">config</a>
+    <a href="/extensions" class="{{ 'active' if page == 'extensions' }}">extensions</a>
+  </nav>
+  <form class="global-switch" method="post" action="/queue/global">
+    {# Three states: the LLM itself stops the pipeline (spent window / no key), the
+       operator paused it, or it is running. The icon still shows the current state. #}
+    {% if llm_block %}
+      <button type="button" class="is-locked" disabled
+              title="{{ llm_block }} — nothing starts until this clears">
+        {{ icon('pause') }}<span>llm stopped</span>
+      </button>
+    {% elif global_paused %}
+      <button type="submit" class="is-paused"
+              title="Scanning is paused — click to resume"
+              aria-label="Resume all scanning">
+        {{ icon('pause') }}<span>scanner paused</span>
+      </button>
+    {% else %}
+      <button type="submit" class="is-running"
+              title="Scanning is on — click to pause everything"
+              aria-label="Pause all scanning">
+        {{ icon('play') }}<span>scanner running</span>
+      </button>
+    {% endif %}
+  </form>
+</header>
+<main>
+  {% if msg %}<p class="flash ok">{{ msg }}</p>{% endif %}
+  {% if err %}<p class="flash err">{{ err }}</p>{% endif %}
+  {% block body %}{% endblock %}
+</main>
+<script src="/static/app.js?v={{ asset_v('app.js') }}"></script>
+</body>
+</html>

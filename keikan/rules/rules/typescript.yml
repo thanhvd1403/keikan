@@ -1,0 +1,73 @@
+id: ts-eval
+language: TypeScript
+severity: warning
+message: eval() executes its argument as JavaScript
+metadata: {severity: critical, capability: rce, cwe: CWE-95}
+rule:
+  pattern: eval($X)
+---
+id: ts-new-function
+language: TypeScript
+severity: warning
+message: new Function compiles a string into code
+metadata: {severity: high, capability: rce, cwe: CWE-95}
+rule:
+  pattern: new Function($$$ARGS)
+---
+id: ts-child-process-exec
+language: TypeScript
+severity: warning
+message: child_process.exec runs a shell command
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  any:
+    - pattern: child_process.exec($CMD)
+    - pattern: child_process.execSync($CMD)
+---
+id: ts-spawn-shell
+language: TypeScript
+severity: warning
+message: spawn with shell:true goes through /bin/sh
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  all:
+    - pattern: $CP.spawn($$$ARGS)
+    - has:
+        kind: pair
+        regex: "shell\\s*:\\s*true"
+        stopBy: end
+---
+id: ts-innerhtml
+language: TypeScript
+severity: warning
+message: Assigning to innerHTML interprets the value as HTML
+metadata: {severity: medium, capability: xss, cwe: CWE-79}
+rule:
+  pattern: $EL.innerHTML = $VALUE
+---
+id: ts-tls-verify-off
+language: TypeScript
+severity: warning
+message: TLS certificate verification disabled
+metadata: {severity: medium, capability: tls, cwe: CWE-295}
+rule:
+  kind: pair
+  regex: "rejectUnauthorized\\s*:\\s*false"
+---
+id: ts-sql-concat
+language: TypeScript
+severity: warning
+message: SQL built by concatenation
+metadata: {severity: medium, capability: sqli, cwe: CWE-89}
+rule:
+  pattern: $DB.query($A + $B)
+---
+id: ts-deserialize
+language: TypeScript
+severity: warning
+message: Deserialising untrusted data into live objects
+metadata: {severity: high, capability: deserialization, cwe: CWE-502}
+rule:
+  any:
+    - pattern: serialize.unserialize($X)
+    - pattern: nodeSerialize.unserialize($X)

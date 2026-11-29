@@ -1,0 +1,874 @@
+# keikan — design (draft v0.1)
+
+Autonomous public-repo security scanner. Target box: 1 process pair, 0.5–2 vCPU, 500 MB RAM,
+SQLite for all state. Optimised for "edit on the VM, restart in under a second".
+
+> Status: draft. Schema and state machine are the parts to argue about now. Everything else is
+> downstream of them.
+
+---
+
+## 1. Non-negotiable constraints
+
+| Constraint | Consequence |
+|---|---|
+| 500 MB RAM total | one scan at a time; scanners are short-lived subprocesses; no Docker, no Redis, no Node build step |
+| 0.5 vCPU | no parallelism beyond 2; no `multiprocessing`; asyncio only |
+| 24/7 on a cheap box | every job has a lease + expiry so a reboot resumes cleanly; nothing important lives only in memory |
+| Editable on the VM | interpreted, no build step, `systemctl restart` is the deploy |
+| Findings are sensitive | no auto-submission, summaries only in push notifications, full detail stays on the box |
+| Untrusted input | repos are **never executed**; static analysis only; every shell call is sandboxed |
+
+## 2. Hard architectural rule
+
+**The deterministic pipeline is the product. The LLM is an optional optimisation layer.**
+
+Phase 1 must deliver value with zero tokens: fetch → ast-grep → gitleaks → osv-scanner → store →
+dashboard. If the LLM is rate-limited, expensive, or wrong, scanning continues and you lose nothing
+but triage precision. This also means a broken agent loop can never stall the queue.
+
+Corollary: the agent does **not** decide what to scan next in a tight loop. It runs on a timer
+(and on demand), writes to the queue, and exits. No 24/7 token burn for idling.
+
+---
+
+## 3. Process model
+
+Two processes, one SQLite file, no message broker.
+
+```
+        browser ── HTTP ──► keikan-web ──┐
+        phone   ◄── push ──┤             │  WAL, single writer per table-owner
+                                        ├──► /var/lib/keikan/state.db
+                                        │
+                       keikan-worker ───┘
+                             │
+                    ┌────────┴─────────┐
+                 bwrap+cgroup      httpx
+                    │                 │
+              ast-grep gitleaks   LLM API / GitHub / OSV
+              osv-scanner syft
+```
+
+Why two processes: if the agent wedges on a bad LLM response, the dashboard still works and you can
+cancel the job. Costs ~40 MB, buys the thing you need at 3 a.m.
+
+Why SQLite instead of a queue: it is already the source of truth, it survives `kill -9`, and you can
+inspect every state transition with the `sqlite3` CLI over SSH. Redis would add a second failure
+mode and 20 MB for zero benefit at this scale.
+
+Rules that keep it safe:
+
+- `PRAGMA journal_mode=WAL; synchronous=NORMAL; busy_timeout=5000; foreign_keys=ON;`
+- **One writer per table.** The worker owns `jobs`/`scan_runs`/`findings`; the web owns
+  `commands`/`config`. The worker also writes `notifications` through the notifier
+  helpers. Nothing else writes across owners.
+- **One scheduler, one executor.** `views.pump()` (in the web process, every 5 s) is the
+  only thing that decides what runs. It claims the head of the queue with
+  `lease_owner='pump'`. The worker **adopts** a `claimed` job by rewriting the owner, so
+  there are never two schedulers disagreeing. If the web process is down, the worker
+  calls the same `pump()` itself with its own owner — same transaction, same invariants.
+- Every job has `lease_expires_at`. The pump recovers two shapes of abandonment: an
+  expired lease owned by someone else, and a running state with no lease at all (a
+  process killed between the state write and the lease write). No separate recovery path.
+- Single instance enforced with a `flock` on `<db dir>/worker.lock`, held for the
+  process lifetime. The kernel releases it when the worker dies, including on `kill -9`.
+
+---
+
+## 4. Module layout
+
+```
+/opt/keikan/
+  pyproject.toml            # wheels only — nothing that compiles on the VM
+  migrations/*.sql          # hand-rolled, applied in filename order
+  keikan/
+    __main__.py             # web | worker | recon | scan | doctor | init | health
+    config.py               # defaults in code, overrides in the `config` table
+    db.py                   # connection, PRAGMAs, migrations, transaction helper
+    proc.py                 # bounded subprocess: timeout, kill tree, capped capture
+    fsutil.py               # deletion that survives read-only trees
+    status.py               # "is it working?" for the dashboard and `doctor`
+    notify.py               # outbox → Telegram / ntfy, summary only
+    seed.py                 # demo data for the dashboard
+    llm/
+      adapter.py            # OpenAI-compatible chat, tools, budget, session header
+    agent/
+      loop.py               # tool-calling loop with step/time limits
+      tools.py              # read / grep / write / edit / bash + path contract
+    worker/
+      runner.py             # adopt → fetch → scan → triage → report; leases, retries
+      fetch.py              # ls-remote sha, tarball, safe extract, LRU cache
+      scanners.py           # ast-grep (+ gitleaks) → Candidate → findings
+      triage.py             # the triage session, save_finding, budget report
+    recon/
+      agent.py              # the 4-hourly pass: queue snapshot → sources → add_target
+      github.py             # unauth search/repo, rate buckets in SQLite
+      mcp.py                # minimal Streamable-HTTP MCP client (Exa)
+      buckets.py            # persistent token buckets
+    sandbox/
+      __init__.py           # env lifecycle, run_bash / run_scanner, sweep
+      bwrap.py              # argv builders (pure, testable)
+      local.py              # dev-only, refuses unless explicitly enabled
+    rules/
+      sgconfig.yml          # bundled stage-0 rule pack
+      rules/*.yml
+    web/
+      app.py                # Starlette routes
+      views.py              # queries + the scheduler (pump)
+      render.py             # Jinja filters
+      templates/ static/
+  ops/
+    keikan-web.service
+    keikan-worker.service
+    mkrootfs.sh             # one-time debootstrap of the sandbox base tree
+```
+
+`keikan.worker.scanners.binary()` is the important seam: every scanner is a subprocess
+with a declared version and a `parse()` that returns the same `Candidate` shape. Adding
+osv-scanner or cppcheck is one branch in `run()`, no scheduler change. A missing binary
+records a `scan_runs` error and is skipped; it never fails the job.
+
+---
+
+## 5. SQLite schema
+
+Conventions: timestamps are **unix epoch milliseconds** (`INTEGER`); JSON in `TEXT` with
+`CHECK(json_valid(...))`; enums as `TEXT` with `CHECK(x IN (...))`; `STRICT` tables. Requires
+SQLite ≥ 3.38 (Debian 12 / Ubuntu 24.04 are fine).
+
+```sql
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE schema_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+) STRICT;
+
+-- ---------------------------------------------------------------- targets
+-- A repo we know about, whether or not it is in the active queue.
+CREATE TABLE targets (
+  id              INTEGER PRIMARY KEY,
+  host            TEXT    NOT NULL,              -- canonical hostname: 'github.com' | 'gitlab.com'
+  owner           TEXT    NOT NULL,
+  repo            TEXT    NOT NULL,
+  url             TEXT    NOT NULL,
+  default_branch  TEXT,
+  language        TEXT,
+  size_kb         INTEGER,
+  stars           INTEGER,
+  pushed_at       INTEGER,
+  license_spdx    TEXT,
+
+  -- recon signals (why this target exists)
+  has_advisory    INTEGER NOT NULL DEFAULT 0,     -- 0/1
+  advisory_ids    TEXT,                           -- JSON array: GHSA-..., CVE-...
+  bounty_source   TEXT,                           -- 'hackerone' | 'bugcrowd' | 'huntr' | NULL
+  bounty_max_usd  INTEGER,
+  signal_json     TEXT,                           -- raw source payload, for auditing the score
+
+  -- operator state. Four independent facts, not one enum:
+  --   state     lifecycle: active | ignored | archived
+  --   lane      which board: user | agent
+  --   position  explicit order inside the lane (drag and drop)
+  --   deferred_at  NULL = scannable; set = paused but still a candidate
+  state           TEXT NOT NULL DEFAULT 'active'
+                  CHECK (state IN ('active','ignored','archived')),
+  lane            TEXT NOT NULL DEFAULT 'agent'
+                  CHECK (lane IN ('agent','user')),
+  position        INTEGER NOT NULL DEFAULT 0,
+  deferred_at     INTEGER,
+
+  -- derived (ordering signal for the agent; not displayed)
+  score           REAL    NOT NULL DEFAULT 0,
+  score_json      TEXT,
+  first_seen      INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  last_seen       INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  UNIQUE (host, owner, repo)
+) STRICT;
+
+CREATE INDEX idx_targets_lane ON targets(lane, position)
+  WHERE state = 'active' AND deferred_at IS NULL;
+CREATE INDEX idx_targets_deferred ON targets(deferred_at) WHERE deferred_at IS NOT NULL;
+CREATE INDEX idx_targets_state ON targets(state);
+
+### The queue model
+
+Two boards, one table. `lane` picks the board, `position` picks the row, the operator owns both.
+
+| Action | Effect |
+|---|---|
+| **play / bolt** | pause every other running job, move the target to the top of the prioritized lane, un-archive it, reuse/create its job as `queued`. One transaction |
+| **pause** | set `jobs.paused_at`. The worker stops at the next state boundary, then the slot passes to the next prioritized target |
+| pin | `lane = 'user'`, **bottom** of the prioritized queue. Does not start it, does not preempt, does not create a job |
+| unpin | `lane = 'agent'`, bottom of the agent queue. Refused while the target holds the slot |
+| archive | set `deferred_at` **and** hold its jobs. Still a candidate, rendered folded under "Deferred" |
+| un-archive | clear `deferred_at` and the hold, then re-run the priority check |
+| remove | `state = 'ignored'` — history and job rows kept |
+| drag | rewrite `position = 0..n-1` for that lane, then re-run the priority check. If the **runner** is no longer the top row, it is held (`paused`) and the new top takes the slot |
+
+### The one scan slot
+
+One worker, one scan slot. The queue is the **work list**, not a list of pre-made jobs: `pump()`
+takes the head target, creates a job for it if it has none, and claims it. Without that, a numbered
+target that had never been scanned would wait forever.
+
+A target is eligible when it is active, not archived, not held, not already running, and either has
+a queued job, has never been scanned, or is past `queue.rescan_after_days`. A finished scan drops out
+of eligibility until it is due again — otherwise the pump would rescan the head forever.
+
+**The runner is always the top row.** Before claiming, the pump moves the target to the head of the
+prioritized lane. Everything else follows from that single move:
+
+| action | result |
+|---|---|
+| play on X | X jumps to the top and runs; the previous runner is pushed down to `#1` |
+| pause the runner | it keeps its place, the next eligible target is lifted above it — so the paused item is `#1` and the old `#1` runs |
+| drag the runner below the top | it is **held** (visible `paused`) and the new top runs. This is a stop, unlike play, which only parks the old runner with a `preempt` mark so it is eligible again when the slot frees |
+| global pause | the pump stops claiming and every job is held; every row is numbered and nothing runs |
+
+Preemption and handover are deliberately different promises. `play` means "this one now,
+the other one later" — the parked job keeps a `preempt` mark and loses nothing but its
+turn. Dragging the *running* row down means "I am done with this": the job gets an
+operator hold, so it will not silently restart when its old position comes round again.
+
+**Numbers are gapless across both lanes, excluding the runner (`▶`).** A row that cannot run right now
+says why instead of leaving a gap: `paused`, or `scanned` (finished, not yet due for a rescan). A failed
+job does not stay in the queue at all — exhausting its attempts parks the target in Deferred — so the
+only way to have zero running tasks is the global switch.
+
+The two boards stay continuous because the runner always lives in the prioritized lane; an agent item
+that takes the slot is promoted there first, then repositioned.
+
+Selection order is `(lane = 'user' first, then position)`. `jobs.priority` is the score snapshot taken
+at enqueue time and is **not** a second ordering signal: two sources of truth for "what runs next" is
+exactly how a board drifts out of sync with reality.
+
+`lane` values stay `user` / `agent` in the schema; `user` renders as **Prioritized Queue**. Renaming
+the enum would cost another table rebuild for a label.
+
+**Play/pause and archive are different axes** and must not be collapsed into one button:
+
+| | flag | answers | scope |
+|---|---|---|---|
+| play / pause | `jobs.paused_at` | may the worker touch *this run* right now? | one job |
+| archive | `targets.deferred_at` | should this repo be scheduled at all? | whole target |
+
+A paused job still shows its branch and commit date — it was started. An archived target does not
+lose its job, so un-archiving resumes exactly where it was.
+
+**Scan metadata** lives on the job (`branch`, `committed_at`), not the target, because the same repo
+rescanned on a different branch is a different unit of work. The chip is shown only for the **run in
+progress or held** (a non-terminal job), so on screen `branch/YYYY-MM-DD` always means "this is the
+commit being worked on right now" — a completed scan shows nothing, which is why an item can have a
+chip and still not be running. Plain sans text, no box, on the same line as the repo name.
+
+### One button, two states
+
+| state | icon | what the click promises |
+|---|---|---|
+| running right now | pause | hold this scan; the slot passes to the next target |
+| everything else | play | move to the top of the prioritized queue and run now |
+
+With exactly one scan slot, "rescan", "resume" and "start something new" are the same action, so
+they get the same button — a separate "bolt" for untouched targets was implying a distinction that
+does not exist. A held item keeps a `paused` badge; queued items carry no badge at all, because the
+list order already says what runs next and the spinner is the button itself.
+
+`defer` is deliberately not a timer. A timer answers "when", which is a scheduling question nobody
+asked; a flag answers "may the worker touch this", which is the real question, and leaves the
+operator in control of re-enabling it.
+
+Reorder is sent as the **full ordered id list** for the lane and checked against the server's
+current set, so a stale tab gets a 409 instead of silently dropping rows.
+
+Layout invariant: every queue row renders **five grid cells** — grip, index, main, findings
+badges, actions. Rows that cannot be dragged (deferred, removed) emit an empty `.grip-spacer`
+instead of omitting the cell. Omitting it shifts every column left, which is exactly how the
+deferred list broke on narrow screens.
+
+-- ---------------------------------------------------------------- jobs
+-- One (target, commit) unit of work. Idempotent: rescanning an unchanged commit is a no-op.
+CREATE TABLE jobs (
+  id              INTEGER PRIMARY KEY,
+  target_id       INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+  commit_sha      TEXT    NOT NULL,
+  state           TEXT    NOT NULL DEFAULT 'queued'
+                  CHECK (state IN ('queued','claimed','fetching','scanning','triaging',
+                                   'reporting','done','failed','deferred','cancelled')),
+
+  priority        REAL    NOT NULL DEFAULT 0,     -- snapshot of target score at enqueue time
+  pinned          INTEGER NOT NULL DEFAULT 0,     -- operator override beats priority
+
+  lease_owner     TEXT,                           -- worker instance id
+  lease_expires_at INTEGER,
+  attempts        INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER,
+
+  token_budget    INTEGER NOT NULL DEFAULT 0,
+  tokens_used     INTEGER NOT NULL DEFAULT 0,
+
+  created_at      INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  started_at      INTEGER,
+  finished_at     INTEGER,
+  last_error      TEXT,
+  UNIQUE (target_id, commit_sha)
+) STRICT;
+
+CREATE INDEX idx_jobs_pick ON jobs(pinned DESC, priority DESC, created_at)
+  WHERE state IN ('queued','deferred');
+CREATE INDEX idx_jobs_lease ON jobs(lease_expires_at) WHERE state NOT IN ('done','failed','cancelled');
+
+-- ---------------------------------------------------------------- scan runs
+CREATE TABLE scan_runs (
+  id           INTEGER PRIMARY KEY,
+  job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  tool         TEXT    NOT NULL,
+  tool_version TEXT,
+  argv_json    TEXT,
+  exit_code    INTEGER,
+  duration_ms  INTEGER,
+  peak_rss_kb  INTEGER,                           -- measured, so the budget table stays honest
+  stdout_path  TEXT,                              -- raw output kept out of the DB (disk is cheaper)
+  error        TEXT,
+  started_at   INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  finished_at  INTEGER
+) STRICT;
+
+CREATE INDEX idx_scan_runs_job ON scan_runs(job_id);
+
+-- ---------------------------------------------------------------- findings
+CREATE TABLE findings (
+  id           INTEGER PRIMARY KEY,
+  job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+  scan_run_id  INTEGER REFERENCES scan_runs(id) ON DELETE SET NULL,
+  tool         TEXT    NOT NULL,
+  rule_id      TEXT    NOT NULL,
+  capability   TEXT,                              -- 'rce' | 'sqli' | 'ssrf' | 'path-traversal' | ...
+  severity     TEXT    NOT NULL DEFAULT 'unknown'
+               CHECK (severity IN ('critical','high','medium','low','info','unknown')),
+  path         TEXT    NOT NULL,
+  line         INTEGER,
+  col          INTEGER,
+  snippet      TEXT,
+  message      TEXT,
+  -- stable across line drift: tool + rule + path + normalised snippet
+  fingerprint  TEXT    NOT NULL,
+  triage_state TEXT    NOT NULL DEFAULT 'pending'
+               CHECK (triage_state IN ('pending','reachable','unreachable','uncertain','duplicate')),
+  created_at   INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  UNIQUE (job_id, fingerprint)
+) STRICT;
+
+CREATE INDEX idx_findings_job ON findings(job_id, triage_state);
+CREATE INDEX idx_findings_open ON findings(capability, severity) WHERE triage_state != 'unreachable';
+
+CREATE TABLE triage_verdicts (
+  id         INTEGER PRIMARY KEY,
+  finding_id INTEGER NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+  stage      INTEGER NOT NULL,                    -- 1 = cheap filter, 2 = deep read
+  model      TEXT NOT NULL,
+  verdict    TEXT NOT NULL CHECK (verdict IN ('reachable','unreachable','uncertain')),
+  confidence REAL,
+  reason     TEXT,
+  evidence   TEXT,                                -- JSON: file:line refs the model cited
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()*1000)
+) STRICT;
+
+-- ---------------------------------------------------------------- token accounting
+CREATE TABLE llm_calls (
+  id            INTEGER PRIMARY KEY,
+  job_id        INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
+  purpose       TEXT NOT NULL,                    -- 'triage-l1' | 'triage-l2' | 'agent' | 'recon'
+  model         TEXT NOT NULL,
+  tokens_in     INTEGER NOT NULL DEFAULT 0,
+  tokens_out    INTEGER NOT NULL DEFAULT 0,
+  tokens_cached INTEGER NOT NULL DEFAULT 0,
+  cost_usd      REAL    NOT NULL DEFAULT 0,
+  latency_ms    INTEGER,
+  status        TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok','error','budget_stop')),
+  created_at    INTEGER NOT NULL DEFAULT (unixepoch()*1000)
+) STRICT;
+
+CREATE INDEX idx_llm_calls_job ON llm_calls(job_id);
+CREATE INDEX idx_llm_calls_time ON llm_calls(created_at);
+-- "total tokens used" is a view, never a counter column (counters drift):
+CREATE VIEW v_token_totals AS
+  SELECT date(created_at/1000, 'unixepoch') AS day,
+         purpose,
+         model,
+         SUM(tokens_in)  AS tokens_in,
+         SUM(tokens_out) AS tokens_out,
+         SUM(cost_usd)   AS cost_usd
+  FROM llm_calls GROUP BY 1, 2, 3;
+
+-- ---------------------------------------------------------------- control plane
+CREATE TABLE commands (
+  id         INTEGER PRIMARY KEY,
+  kind       TEXT NOT NULL,                       -- 'enqueue' | 'defer' | 'delete' | 'rescan' | 'notify'
+  payload    TEXT NOT NULL CHECK (json_valid(payload)),
+  state      TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new','taken','done','failed')),
+  created_by TEXT,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  taken_at   INTEGER,
+  result     TEXT
+) STRICT;
+
+CREATE INDEX idx_commands_new ON commands(state, created_at) WHERE state = 'new';
+
+CREATE TABLE config (
+  key        TEXT PRIMARY KEY,
+  value      TEXT NOT NULL CHECK (json_valid(value)),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  updated_by TEXT
+) STRICT;
+
+-- skills / tools / MCP servers, managed from the dashboard
+CREATE TABLE extensions (
+  id         INTEGER PRIMARY KEY,
+  kind       TEXT NOT NULL CHECK (kind IN ('skill','tool','mcp')),
+  name       TEXT NOT NULL,
+  spec       TEXT NOT NULL CHECK (json_valid(spec)),
+  enabled    INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  UNIQUE (kind, name)
+) STRICT;
+
+-- ---------------------------------------------------------------- recon
+CREATE TABLE recon_runs (
+  id         INTEGER PRIMARY KEY,
+  source     TEXT NOT NULL,
+  started_at INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  finished_at INTEGER,
+  found      INTEGER NOT NULL DEFAULT 0,
+  added      INTEGER NOT NULL DEFAULT 0,
+  error      TEXT
+) STRICT;
+
+-- token buckets for external APIs; survives restarts, so rate limits are respected across reboots
+CREATE TABLE rate_buckets (
+  key        TEXT PRIMARY KEY,                    -- 'github.search' | 'osv' | 'nvd'
+  tokens     REAL NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()*1000)
+) STRICT;
+
+-- ---------------------------------------------------------------- notifications
+CREATE TABLE notifications (
+  id         INTEGER PRIMARY KEY,
+  kind       TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL UNIQUE,                -- prevents spam on restart/retry
+  payload    TEXT NOT NULL CHECK (json_valid(payload)),
+  state      TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','sent','failed','dropped')),
+  attempts   INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  sent_at    INTEGER
+) STRICT;
+
+-- ---------------------------------------------------------------- observability
+CREATE TABLE events (                            -- append-only: dashboard feed + audit trail
+  id      INTEGER PRIMARY KEY,
+  ts      INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  level   TEXT NOT NULL DEFAULT 'info' CHECK (level IN ('debug','info','warn','error')),
+  kind    TEXT NOT NULL,
+  job_id  INTEGER,
+  actor   TEXT,                                   -- 'worker' | 'agent' | 'user' | scanner name
+  data    TEXT CHECK (data IS NULL OR json_valid(data))
+) STRICT;
+
+CREATE INDEX idx_events_ts ON events(ts DESC);
+
+CREATE TABLE shell_audit (                       -- every agent shell command, forever
+  id         INTEGER PRIMARY KEY,
+  ts         INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  argv       TEXT NOT NULL,
+  cwd        TEXT,
+  net_policy TEXT NOT NULL,
+  exit_code  INTEGER,
+  duration_ms INTEGER,
+  truncated  INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+CREATE TABLE repo_cache (                        -- LRU-evicted tarball extractions
+  key         TEXT PRIMARY KEY,                   -- host/owner/repo@sha
+  path        TEXT NOT NULL,
+  bytes       INTEGER NOT NULL,
+  sha256      TEXT,
+  last_used   INTEGER NOT NULL DEFAULT (unixepoch()*1000)
+) STRICT;
+```
+
+### Why these choices
+
+- **`UNIQUE (target_id, commit_sha)`** — rescan is free and idempotent. No dedupe logic in Python.
+- **`priority` snapshot on `jobs`, not a join** — the queue ordering stays stable while recon
+  reshuffles `targets.score`.
+- **`position` on `targets`, not on `jobs`** — the operator orders *targets*, and a rescan of the
+  same target must not jump the line.
+- **`fingerprint`** — ast-grep line numbers move between commits; dedupe across scans needs content
+  identity, not position.
+- **`tokens_used` on `jobs`** — the budget check is one row read in the hot path, and a job that
+  blows the budget is visible without aggregating.
+- **`shell_audit` separate from `events`** — you will want to query it without scanning a feed that
+  grows forever.
+- **Raw scanner stdout on disk, not in the DB** — a 5 MB JSON blob in SQLite bloats every backup.
+- No ORM. `sqlite3` + dataclasses is ~200 lines total and saves a dependency and ~15 MB.
+
+---
+
+## 6. Job state machine
+
+```
+queued ──claim──► claimed ──► fetching ──► scanning ──► triaging ──► reporting ──► done
+   ▲                 │            │            │            │            │
+   │                 └────────────┴────────────┴────────────┴────────────┴──► failed
+   │                                    (attempts < max)                         │
+   └────────────────────── next_attempt_at (backoff) ◄──────────────────────────┘
+
+queued/claimed ──operator──► cancelled (the commit was already scanned)
+```
+
+Invariants as implemented:
+
+1. A job is `claimed` only with a lease (`worker.lease_minutes`, default 30). The pump
+   renews its own claims; the worker renews at every stage boundary.
+2. A pause or a preemption is checked **between stages**, never mid-subprocess. The job
+   goes back to `queued` with its `paused_at`/`paused_by` intact, so unpausing it makes it
+   eligible again — from the top of the next stage, not the middle. The checkout is
+   cached, so a restart costs seconds.
+3. Failure increments `attempts` and sets `next_attempt_at = now + base·2^(n-1)`.
+   `_eligible_targets` respects that timestamp, so a backing-off target is skipped and
+   shows a `retry` tag instead of blocking the head.
+4. After `queue.max_attempts` the job is marked `failed` **and the target is moved to
+   Deferred**. The queue never shows a row that will not run again; the job history stays
+   on the target page, which is where a post-mortem belongs.
+5. `done` requires a `scan_runs` row per tool and `finished_at`. Triage may be skipped
+   (no key, no budget, no candidates) without affecting `done`.
+6. Idempotent rescan: `UNIQUE (target_id, commit_sha)`. If the resolved commit already has
+   a job, the new job is `cancelled` with `duplicate commit`, and the target drops out of
+   eligibility until `queue.rescan_after_days` passes.
+
+The scheduler is one loop:
+
+```
+loop:
+  if not globally_paused and no slot holder:
+      job = claim_next()          # targets: lane='user' first, then position; skip deferred
+      run(job)                    # each stage updates state under the lease
+  sleep(config.queue.pump_seconds)  # 5s
+```
+
+`claim_next()` joins `jobs` to `targets` and orders by `(targets.lane = 'user') DESC,
+targets.position` — the operator's drag order *is* the scan order, and
+`targets.deferred_at IS NULL` is part of the WHERE clause. Deferred targets are invisible to
+the worker, not merely deprioritised.
+
+`memory_available_mb()` reads `/proc/meminfo` `MemAvailable`; the worker refuses to start a
+scan below `scan.min_available_mb` (default 220 MB) and requeues the job for a minute later.
+That is the actual protection against OOM-killing SSH; `MemoryMax` is the backstop.
+
+---
+
+## 7. Priority score
+
+```
+score =  w_bounty   * bounty_term      # log-scaled max payout, 0 when no program
+       + w_advisory * advisory_term    # 1 if a GHSA/CVE exists *touching this repo's deps*
+       + w_fresh    * freshness_term   # exp decay on pushed_at, 90-day half-life
+       + w_reach    * reach_term       # log10(stars), capped
+       + w_lang     * language_term    # operator-weighted languages
+       - w_cost     * cost_term        # size_kb → expected scan seconds
+       - w_repeat   * recently_scanned # penalty for targets scanned in last 14 days
+```
+
+Weights live in `config` (`scoring.weights`), so tuning needs no redeploy. `score_json` stores each
+term so the dashboard can answer "why is this #1?" — which you will ask constantly and never be able
+to reconstruct otherwise.
+
+Term definitions belong in code with unit tests; this section is the contract, not the implementation.
+
+---
+
+## 8. Triage: one agent session per job
+
+Stage 0 is deterministic and free. Stage 1 is **one agent session per job**, not one call
+per finding: the marginal cost of the second finding in the same file is a few hundred
+tokens, while a fresh session pays for the system prompt again.
+
+| Stage | Input | Cost | Purpose |
+|---|---|---|---|
+| 0 | whole repo | 0 tokens | ast-grep + gitleaks produce candidate sinks |
+| 1 | top N candidates + the repo + a shell | budgeted | reachability, exploitability, severity |
+
+The agent gets `read`, `grep`, `write`, `edit`, `bash`, `save_finding`, `finish`. It
+traces data flow, cites `path:line`, and uploads a verdict per candidate. `repo/` is
+read-only evidence; `work/` is writable scratch. Candidates it does not reach stay
+`pending` and are triaged next run — that is honest, and it keeps the budget bounded.
+
+Hard rules (enforced in code, not in the prompt):
+
+- Every call is checked against `job.token_budget` **before** it leaves the process and
+  reconciled against real usage afterwards. `0` on the job means unlimited, which is
+  the default: the dollar windows below are the spend control that actually matters.
+  `BudgetStop` ends the session; a job that lost the LLM is handed back to the queue
+  without spending an attempt. A `budget_stop` row is written to `llm_calls`.
+- The dollar windows (`llm.limit_5h_usd`, `llm.limit_daily_usd`, `llm.limit_weekly_usd`,
+  rolling) stop **everything**: the queue pump refuses to start, recon is skipped, and a
+  job whose triage hits the limit is parked instead of completed. A scan whose candidates
+  can never be judged is wasted CPU, so the deterministic stages are not an exception.
+  The lock is derived from spend on every tick, so the pipeline resumes by itself when
+  the window frees; a missing API key blocks the same way.
+- `triage.max_findings_per_job` caps how many candidates the model sees, best severity
+  first. A noisy rule cannot crowd out a real one.
+- **`reachable` requires evidence and reproduction.** `save_finding` rejects a reachable
+  verdict that has no `file:line` citation or no verification steps, while the model can
+  still fix it. A verdict nobody can reproduce is an opinion, and the report page says so
+  when an older row has neither.
+
+The finding page is the deliverable, so each verdict carries a report:
+
+| field | content |
+|---|---|
+| `reason` | one paragraph: what, where, why it matters |
+| `detail` | markdown narrative: attack path, preconditions, impact, fix |
+| `repro` | ordered steps: exact request/command, payload, expected result |
+| `evidence` | `[{path, line, note}]` — the lines the model actually read |
+| `confidence` | 0–1, rendered as a word: confident (≥.8), likely (≥.5), low |
+| `severity` | the severity **after** reachability; `scan_severity` keeps the scanner's |
+
+`detail` is rendered by a ~50-line markdown subset (headings, lists, fenced code,
+`` `code` ``, `**bold**`) that escapes HTML before emitting any tag. A repository can
+contain hostile strings; the report must not be able to execute them.
+
+### Provider: OpenCode Go
+
+`llm.base_url` defaults to `https://opencode.ai/zen/go/v1` (OpenAI-compatible
+`/chat/completions`). Two headers are required by the service and are sent on every
+request to an `opencode.ai` host:
+
+| Header | Value | Why |
+|---|---|---|
+| `User-Agent` | `keikan/<version>` | the service asks clients to identify themselves instead of looking like a bare HTTP library |
+| `x-opencode-session` | `ses_` + 26 chars, one per conversation | routing and prompt caching; the service returns 400 without it |
+
+`x-opencode-session-id` mirrors the same value (some gateways read that spelling). The
+header is **only** sent to `opencode.ai` and subdomains: other gateways can reject
+unknown headers or trip a CORS preflight. One `LLM` instance is one conversation, so a
+triage session or a recon pass keeps a stable id for all of its steps.
+
+The key comes from the environment, never the database: `OPENCODE_GO_API_KEY`, then
+`OPENCODE_API_KEY`, then `KEIKAN_LLM_KEY`. The wire model name drops the provider prefix
+(`opencode-go/deepseek-v4.1-flash` → `deepseek-v4.1-flash`).
+
+### Cost and spend windows
+
+Go reports four token classes and the price itself, so nothing is estimated:
+
+```json
+"usage": {
+  "prompt_tokens": 1200, "completion_tokens": 300,
+  "opencode": {
+    "billing_source": "go", "list_cost": 0.00412,
+    "tokens": { "input": 1200, "output": 300, "reasoning": 120,
+                "cache_read": 8000, "cache_write_5m": 0, "cache_write_1h": 0 }
+  }
+}
+```
+
+| field | meaning |
+|---|---|
+| `opencode.tokens.input` | **uncached** input; cache reads/writes are separate |
+| `cache_read`, `cache_write_5m/1h` | stored as `tokens_cached`, `tokens_cached_write` |
+| `opencode.list_cost` | price at list rates — what a dollar budget tracks, even when a Go allowance is what actually pays |
+| `usage.cost` | what was charged (0 while the allowance covers it) |
+
+`cost_usd` = `list_cost`, else `usage.cost`, else `llm.pricing` (per-1M rates with a `*`
+fallback row) so a non-OpenCode gateway still gets a number. Everything else about the
+usage shape falls back to the OpenAI spelling, where `prompt_tokens` *includes* cache
+reads; that is normalised to uncached input at the edge so the formula never changes.
+
+Limits are dollar amounts over rolling windows: `llm.limit_5h_usd`, `llm.limit_daily_usd`,
+`llm.limit_weekly_usd` (0 = no limit). Before every call the adapter asks two questions —
+is any window already at its limit, and would the estimated cost of this call cross it —
+and refuses on either. Hitting a limit stops the whole pipeline: triage, recon, and the
+queue that feeds them. `status.scan_block()` derives the lock from spend, so the pump
+starts again on the first tick after the window frees. `triage.enabled=false` remains the
+explicit way to run deterministic scans with no LLM at all.
+
+---
+
+## 9. Agent tool surface
+
+Tools are Python functions with JSON schemas, registered per session. Two surfaces exist,
+and they do not share state:
+
+**Triage** (one scan slot, one job): `read`, `grep`, `write`, `edit`, `bash`,
+`save_finding`, `finish`.
+
+**Recon** (every 4 h): `github_search`, `github_repo`, `exa_search`, `add_target`, `finish`.
+
+Deliberately absent: `sql` (no raw DB access), a generic `http` tool (recon gets
+purpose-built clients with rate buckets), an `add_target` for triage (it reports, it does
+not schedule), and anything that can submit to a bounty platform.
+
+Every tool result is capped at 24 KB. A tool that raises becomes an `error` result so the
+model can recover; a transport failure ends the session without touching job state.
+
+### Recon
+
+One agent pass every `recon.interval_minutes` (240). It reads the queue and the recent
+scan results, searches GitHub (unauthenticated by default, rate-bucketed in SQLite) and
+the web (Exa's hosted MCP, no key), and adds at most `recon.max_added` targets with a
+written reason. Targets land in the **agent lane**, ordered by the score the agent
+supplies; the prioritized lane is never touched. Adding a repo the queue already knows is
+refused. The pass is bounded by steps and wall clock, and it exits — idling costs nothing.
+
+**Operator steering.** `recon.instructions` is free text, edited as plain text on the
+config page, appended to the recon system prompt as an "Operator steering" section that
+takes precedence over the general guidance where they disagree. This is how taste is
+changed without a deploy: "prefer small repos with file-format parsers", "skip TypeScript
+monorepos", "look at Go proxies this week". Hard limits stay in code and are restated in
+the task every pass — `recon.max_added`, `recon.languages`, github.com only — and
+`recon.min_stars` filters GitHub *search results before the model sees them*, so steering
+toward small repositories also means lowering that floor. Anything the agent adds still
+needs a written reason and a score, so a stray instruction cannot quietly flood the queue.
+
+---
+
+## 10. Sandboxed execution
+
+Docker is off the table: a daemon plus a containerd shim is more RAM than the whole
+worker. What remains is user namespaces, in two shapes.
+
+**Scanners** never execute repo code, so their sandbox is defence in depth:
+
+```
+bwrap --die-with-parent --new-session --unshare-all --uid 0 --gid 0
+  --ro-bind /usr /usr  ... (system toolchain)
+  --ro-bind <cache>/<host>/<owner>/<repo>@<sha> /repo
+  --tmpfs /tmp --proc /proc --dev /dev
+  --chdir /repo -- ast-grep scan …
+```
+
+Network off, checkout read-only, and the only writable path is one `/out` directory for
+report-writing scanners (gitleaks). The path the scanner is *given* is `/repo`, not the
+host path; a single `sandboxed_repo()` mapping keeps the two from drifting, and the result
+parser maps `/repo/...` back to a repo-relative path.
+
+**The triage agent's bash** needs `apt`, `npm` and `pip`, which means a writable root:
+
+```
+bwrap --unshare-all --share-net --uid 0 --gid 0
+  --bind <job>/root /                 # copy of sandbox.rootfs
+  --ro-bind <checkout> /job/repo
+  --bind <job>/work /job/work
+  --proc /proc --dev /dev
+  --chdir /job -- /bin/sh -lc <command>
+```
+
+| Policy | Implementation |
+|---|---|
+| no host writes | only `<job>/{root,work}` are writable; `/opt/keikan`, `/var/lib/keikan` and `$HOME` are not bound |
+| root without privilege | uid 0 is mapped to the invoking user inside a user namespace; the host still owns every file |
+| one environment per job | `cp -a --reflink=auto` from the prepared base rootfs; deleted when the job ends, and swept at boot |
+| memory | `systemd-run --scope -p MemoryMax=…` when a probe finds a working one; otherwise the service unit's `MemoryMax` covers the whole worker subtree |
+| time and output | wall-clock timeout, 32 KB captured, `RLIMIT` via the scope's `TasksMax`; every call is written to `shell_audit` **before** it runs |
+| disk | refuse to copy a rootfs below `sandbox.min_free_mb`; the copy is `~350 MB`, transient |
+
+`ops/mkrootfs.sh` builds the base tree once with debootstrap (minbase + git, python, curl,
+ripgrep). Everything else the agent installs itself, which is the point of giving it a
+root tree instead of a fixed image.
+
+The `local` backend exists only so the pipeline can be driven on a laptop. It refuses to
+run unless `sandbox.allow_local` is true, logs that it is not a sandbox, and is never
+enabled on the VM. With `backend=auto` and no bwrap on Linux, scanners refuse to run
+rather than silently running unsandboxed.
+
+---
+
+## 11. Memory budget (enforced, not hoped for)
+
+| Process | Cap | Expected |
+|---|---|---|
+| `keikan-web` | 160 M | 65–85 M |
+| `keikan-worker` | 300 M | 90–130 M |
+| triage sandbox scope | `sandbox.mem_mb` (256 M) | apt/npm peaks are short |
+| scanner subprocess | inside the worker's cap | ast-grep: ~50 M, Rust, 0.5 s on a 700 KB repo |
+| OS + sshd + systemd | — | 90–120 M |
+
+When the `systemd-run` scope is available the sandbox is capped separately; when it is not,
+the worker unit's `MemoryMax=300M` covers the worker **and** every child it spawns,
+including bwrap. That single number is the real budget: 90 MB Python + 50 MB ast-grep +
+a 150 MB `apt-get install` fits, and nothing gets to exceed it alone.
+
+Plus a 2 GB swapfile and a scheduler that refuses to start a scan below 220 MB
+`MemAvailable`. The memory floor is checked before *every* scan, not just at boot.
+
+Measured on the dev box (2026-11, Windows, Python 3.14): ast-grep 0.51 over a 726 KB
+checkout in 0.52 s; `ast-grep-cli` + `httpx` add 18 MB to the venv; a full
+fetch → scan → store job for `expressjs/express` took 2 s wall clock. The RSS figures
+above are projections; `keikan doctor` and the service units are what confirm them on the
+VM.
+
+---
+
+## 12. Decisions log
+
+| Decision | Choice | Consequence |
+|---|---|---|
+| Language / runtime | Python 3.12, stdlib-first | measured Go runtime saving is only ~80 MB of 500 MB, and a cold Go build peaks at 773 MB with a pure-Go SQLite driver — it cannot complete on this box without swap |
+| Host | bare VM with systemd | `systemd-run --scope` sandbox and `systemd` timers work as specified in §10; no fallback path needed |
+| Recon | GitHub search + advisory DB + OSV only | documented APIs, rate-limited, no ToS exposure. Bounty programs recorded manually via config/target edit |
+| Languages | all ast-grep languages from day one | stage-0 is free to run; cost is bounded by the triage gate in §8, not by language count. Rule packs must be license-checked per file |
+| Host value | canonical hostname (`github.com`) | `UNIQUE(host, owner, repo)` dedupes correctly regardless of how a target was added |
+| Build order | dashboard first | the queue/findings views are the contract the worker has to satisfy; shaping them early exposes schema mistakes while they are still free |
+| Queue model | two lanes (`user`/`agent`) + `position` + `deferred_at` flag | the operator's drag order is the scan order. Defer is a permission flag, not a timer, so nothing silently reappears or disappears |
+| Reorder transport | full id list for the lane, validated server-side | a stale tab gets 409 instead of dropping rows |
+| Theme / UI | Catppuccin Mocha palette, inline SVG icons, drag via pointer events | wide pastel hue range; muted text is 7.9:1 here versus 2.8:1 under the first palette (which failed AA outright); one pointer path for mouse and touch; no icon font, no build step |
+| Queue row actions | play/pause (execution) + archive (scheduling) as two separate buttons | collapsing them hides the difference between "stop this run" and "never schedule this repo"; a paused job keeps its branch/commit, an archived target keeps its job |
+| Scan metadata | `jobs.branch` + `jobs.committed_at`, rendered as `branch/YYYY-MM-DD` | per-run, not per-repo: a rescan on another branch is different work; untouched targets show nothing |
+| Commit placeholder | `commit_sha = ''` means "unresolved" | one `UNIQUE(target_id, '')` row also acts as the duplicate-enqueue guard |
+| Scheduler ownership | `pump()` in the web process; the worker adopts the claim | one scheduler, one executor; the worker calls the same pump when the web is down, so the queue never stalls on a dead dashboard |
+| Pause semantics | checked between stages; the job returns to `queued` with its hold | a paused scan restarts at the next stage boundary, not the middle; the cached checkout makes that cheap |
+| Triage shape | one agent session per job, tools instead of per-finding prompts | reachability needs a shell and a grep, not a 40-line window; the budget gate, not the prompt, is what bounds cost |
+| LLM provider | OpenCode Go, OpenAI-compatible, `x-opencode-session` per conversation | no SDK, no pydantic, one HTTP file; the session header is required by the service and is host-gated |
+| Sandbox | bwrap user namespace + per-job rootfs copy | no Docker; `apt`/`npm` work because the job owns a throwaway root; deleted on finish and swept at boot |
+| Recon | agent pass every 4 h, GitHub + Exa MCP, capped additions | the queue stays full without a polling loop, and growth is bounded so it can still drain |
+| Failure handling | retries with backoff, then `failed` + target → Deferred | the queue only contains things that will run; history stays on the target page |
+
+### Still open
+
+1. **Disk size / cache cap** — default 2 GB for checkouts, `sandbox.min_free_mb` 1.5 GB
+   for the rootfs copy. Needs the real number from `df -h /`.
+2. **Telegram bot token + chat id** (or an ntfy topic) — the outbox queues messages
+   without one, and the dashboard says why nothing was sent.
+3. **OpenCode Go key** — export `OPENCODE_API_KEY` (or `OPENCODE_GO_API_KEY`) in
+   `/etc/keikan/env`. Without it the deterministic pipeline runs and triage is skipped.
+4. **GitHub token** — optional. Unauthenticated search allows 10 req/min; a fine-grained
+   PAT with public read raises it to 30. Never required for fetching, which uses
+   `git ls-remote` + the codeload tarball.
+5. **bwrap + base rootfs on the VM** — `apt install bubblewrap`, then `ops/mkrootfs.sh`.
+   Without them scanners refuse to run on Linux and `doctor` says so.
+
+
+---
+
+## 13. Build order
+
+| Phase | Deliverable | Status |
+|---|---|---|
+| 0 | skeleton: config, db, migrations, systemd units, `/healthz` | done |
+| 1 | fetch → ast-grep → gitleaks → store → dashboard | done (gitleaks optional) |
+| 2 | queue + scoring + recon + dashboard mutations | done |
+| 3 | triage agent + token accounting + notifications | done (osv-scanner still open) |
+| 4 | agent loop, sandbox, MCP, skills | done (skills UI is data only) |
+| 5 | backups, log rotation, metrics, rate-limit tuning | open |
+
+`osv-scanner` is the one scanner from the original list that is not implemented: it needs
+a second binary and its own parser. The pipeline treats a missing scanner as a recorded
+skip, so adding it later is a change in `worker/scanners.py` alone.
+
+The next real step is not more code: run phase 1 on the VM for a week. The deterministic
+pipeline will teach you more about the real workload than any amount of agent design, and
+the numbers it produces (repo sizes, scan durations, finding counts) are what the triage
+prompt and the budget defaults should be tuned against.

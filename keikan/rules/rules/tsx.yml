@@ -1,0 +1,26 @@
+id: tsx-dangerously-set-inner-html
+language: Tsx
+severity: warning
+message: dangerouslySetInnerHTML bypasses React escaping
+metadata: {severity: medium, capability: xss, cwe: CWE-79}
+rule:
+  kind: jsx_attribute
+  has:
+    kind: property_identifier
+    regex: ^dangerouslySetInnerHTML$
+---
+id: tsx-eval
+language: Tsx
+severity: warning
+message: eval() executes its argument as JavaScript
+metadata: {severity: critical, capability: rce, cwe: CWE-95}
+rule:
+  pattern: eval($X)
+---
+id: tsx-child-process-exec
+language: Tsx
+severity: warning
+message: child_process.exec runs a shell command
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  pattern: child_process.exec($CMD)

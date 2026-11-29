@@ -1,0 +1,6 @@
+# Keep the repo LF-only: it is deployed on Linux, and a CRLF shebang breaks bash.
+* text=auto eol=lf
+*.sh text eol=lf
+*.service text eol=lf
+*.png binary
+*.jpg binary

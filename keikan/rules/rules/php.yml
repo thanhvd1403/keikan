@@ -1,0 +1,47 @@
+id: php-system
+language: Php
+severity: warning
+message: system() runs a shell command
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  any:
+    - pattern: system($CMD)
+    - pattern: shell_exec($CMD)
+    - pattern: passthru($CMD)
+    - pattern: popen($CMD, $MODE)
+---
+id: php-exec
+language: Php
+severity: warning
+message: exec() runs a shell command
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  pattern: exec($CMD)
+---
+id: php-eval
+language: Php
+severity: warning
+message: eval() executes its argument as PHP
+metadata: {severity: critical, capability: rce, cwe: CWE-95}
+rule:
+  pattern: eval($CODE)
+---
+id: php-unserialize
+language: Php
+severity: warning
+message: unserialize() on untrusted input enables object injection
+metadata: {severity: high, capability: deserialization, cwe: CWE-502}
+rule:
+  pattern: unserialize($DATA)
+---
+id: php-include
+language: Php
+severity: warning
+message: include/require path may be attacker controlled
+metadata: {severity: medium, capability: path-traversal, cwe: CWE-98}
+rule:
+  any:
+    - pattern: include($PATH)
+    - pattern: require($PATH)
+    - pattern: include_once($PATH)
+    - pattern: require_once($PATH)

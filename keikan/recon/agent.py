@@ -1,0 +1,370 @@
+"""The recon agent.
+
+Every four hours: look at the queue, look at what the last scans found, search for
+repositories that would be worth scanning, and add a few with a reason attached.
+
+Two properties matter more than the model's taste:
+
+* **Bounded.** `recon.max_added` caps growth per run. A recon agent that adds fifty
+  targets a night builds a queue that will never drain, and an undrainable queue is
+  indistinguishable from a broken one.
+* **Explainable.** Every target carries `signal_json.reason` and a score. Six weeks
+  later, "why is this repo here?" must have an answer that is not "the model said so".
+
+The agent does not decide *when* to scan, and it never touches the prioritized lane.
+It proposes; the operator and the pump dispose.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import time
+
+from .. import config as cfg
+from .. import db, notify
+from ..agent import Tools
+from ..agent import loop as agent_loop
+from ..llm import BudgetStop, LLM, LLMError
+from ..web import views
+from . import github
+from .mcp import McpClient, McpError
+
+log = logging.getLogger("keikan.recon")
+
+SYSTEM = """You are keikan's recon agent. keikan scans public repositories for \
+vulnerabilities. You run every few hours to keep the agent queue supplied with \
+repositories worth scanning. You never scan anything yourself and you never reorder \
+the operator's prioritized queue.
+
+What makes a repository worth scanning, in order of signal:
+1. It handles untrusted input at a boundary: HTTP handlers, auth/session code, file or \
+archive parsers, deserialisers, template engines, proxies, image/document converters.
+2. It is widely deployed or is a dependency of many projects (stars are a proxy).
+3. It is actively maintained and pushed to recently.
+4. It has a security history (a CVE/GHSA, a bounty program, a recent advisory).
+
+What to avoid: awesome-lists, tutorials, books, dotfiles, mirrors and forks, archived \
+repos, generated SDK stubs, infrastructure that is not code, and anything already in \
+the queue. Do not add five repositories that are variants of the same project.
+
+Method:
+- Use `github_search` with precise queries. One good query beats five broad ones.
+- Use `exa_search` for recent advisories, breach write-ups or "X vulnerability" news \
+that names a project; then verify the project with `github_repo` before adding it.
+- Record a concrete reason with every addition. "Popular" is not a reason. \
+"Parses user-supplied ZIP archives" is.
+- When the budget or the candidate list is exhausted, call `finish`.
+"""
+
+# Appended after the defaults so the operator can steer taste (which repos, which
+# regions, which advisories) without a deploy. Hard limits — max_added, the star floor,
+# languages, github.com only — stay in code and are stated again in the task.
+STEERING = """
+
+## Operator steering
+
+The operator wrote the following for every recon pass. It takes precedence over the
+general guidance above where the two disagree; the hard limits in the task (maximum
+additions, star floor, languages, github.com only) still apply.
+"""
+
+
+def system_prompt(conf: dict) -> str:
+    extra = str(conf.get("recon.instructions") or "").strip()[:4000]
+    if not extra:
+        return SYSTEM
+    return f"{SYSTEM}{STEERING}\n\n{extra}"
+
+
+def run(conn: sqlite3.Connection, worker: str | None = None) -> dict:
+    started = time.time()
+    conf = cfg.load(conn)
+    model = str(conf.get("recon.model") or conf.get("llm.model") or "")
+    run_id = conn.execute(
+        "INSERT INTO recon_runs (source, model, started_at) VALUES ('agent', ?, ?)",
+        (model, int(started * 1000)),
+    ).lastrowid
+    conn.commit()
+
+    state = {"added": [], "seen": 0, "mcp": None}
+    llm = LLM(conn, "recon", model=model)
+    if not llm.configured:
+        _finish(conn, run_id, started, state, error=llm.why_unavailable())
+        return {"skipped": llm.why_unavailable()}
+
+    try:
+        tools = Tools()
+        _register(conn, tools, llm, state, conf)
+        snapshot = _snapshot(conn)
+        task = _task(conn, snapshot, conf)
+        result = agent_loop.run(
+            llm, tools, system_prompt(conf), task,
+            max_steps=int(conf.get("recon.max_steps") or 14),
+            max_seconds=int(conf.get("agent.max_seconds") or 600),
+            finish_tool="finish",
+        )
+        _finish(conn, run_id, started, state, summary=result.summary,
+                error=result.error if result.stopped == "error" else "")
+        if state["added"]:
+            notify.recon_added(conn, state["added"], result.summary)
+            views.log_event(conn, "recon.added", "agent",
+                            {"count": len(state["added"]), "repos": state["added"]})
+        conn.commit()
+        return {"added": state["added"], "steps": result.steps,
+                "stopped": result.stopped, "summary": result.summary}
+    except (LLMError, BudgetStop) as exc:
+        _finish(conn, run_id, started, state, error=str(exc))
+        return {"error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - recon must never kill the worker
+        log.exception("recon failed")
+        _finish(conn, run_id, started, state, error=f"{type(exc).__name__}: {exc}")
+        return {"error": str(exc)}
+    finally:
+        if state["mcp"] is not None:
+            state["mcp"].close()
+        llm.close()
+
+
+def _finish(conn: sqlite3.Connection, run_id: int, started: float, state: dict, *,
+            summary: str = "", error: str = "") -> None:
+    # created_at is unixepoch()*1000, i.e. floored to the second; floor here too or a
+    # call made in the same second as the start looks older than the run.
+    since_ms = int(started) * 1000
+    tokens = conn.execute(
+        "SELECT COALESCE(SUM(tokens_in + tokens_out), 0) AS n FROM llm_calls "
+        "WHERE purpose = 'recon' AND created_at >= ?", (since_ms,),
+    ).fetchone()["n"]
+    conn.execute(
+        "UPDATE recon_runs SET finished_at = ?, found = ?, added = ?, tokens = ?, "
+        "                      summary = ?, error = ? WHERE id = ?",
+        (int(time.time() * 1000), int(state.get("seen") or 0), len(state.get("added") or []),
+         int(tokens or 0), (summary or "")[:4000] or None, error[:1000] or None, run_id),
+    )
+    conn.commit()
+
+
+# ---------------------------------------------------------------- context
+def _snapshot(conn: sqlite3.Connection) -> dict:
+    counts = views.overview(conn)
+    def rows(lane: str) -> list[dict]:
+        return [
+            {"repo": f"{r['owner']}/{r['repo']}", "score": round(float(r["score"] or 0), 2),
+             "language": r["language"]}
+            for r in conn.execute(
+                "SELECT owner, repo, score, language FROM targets "
+                "WHERE state = 'active' AND lane = ? AND deferred_at IS NULL "
+                "ORDER BY position, id LIMIT 12", (lane,))
+        ]
+
+    recent = [
+        {"repo": f"{r['owner']}/{r['repo']}", "findings": r["n"], "reachable": r["reachable"],
+         "when": r["finished_at"]}
+        for r in conn.execute(
+            """
+            SELECT t.owner, t.repo, j.finished_at,
+                   (SELECT COUNT(*) FROM findings f WHERE f.job_id = j.id) AS n,
+                   (SELECT COUNT(*) FROM findings f WHERE f.job_id = j.id
+                      AND f.triage_state = 'reachable') AS reachable
+            FROM jobs j JOIN targets t ON t.id = j.target_id
+            WHERE j.state = 'done' AND j.finished_at > unixepoch()*1000 - 3*86400000
+            ORDER BY j.finished_at DESC LIMIT 10
+            """
+        )
+    ]
+    known = [f"{r['owner']}/{r['repo']}" for r in conn.execute(
+        "SELECT owner, repo FROM targets WHERE state != 'ignored' ORDER BY id LIMIT 400")]
+    return {
+        "counts": {
+            "prioritized": counts["user_lane"], "agent": counts["agent_lane"],
+            "deferred": counts["deferred"], "scannable": counts["scannable"],
+            "open_findings": counts["findings_open"],
+            "reachable": counts["findings_reachable"],
+        },
+        "prioritized": rows("user"),
+        "agent_queue": rows("agent"),
+        "recent_finished": recent,
+        "known": known,
+        "github_search_budget": round(github.remaining(conn), 1),
+    }
+
+
+def _task(conn: sqlite3.Connection, snapshot: dict, conf: dict) -> str:
+    languages = conf.get("recon.languages") or []
+    lines = [
+        "Current state:",
+        json.dumps({k: snapshot[k] for k in ("counts", "prioritized", "agent_queue",
+                                            "recent_finished", "github_search_budget")},
+                   ensure_ascii=False, indent=1),
+        "",
+        "Repositories already known (never add these):",
+        ", ".join(snapshot["known"][:300]) or "(none)",
+        "",
+        "Constraints for this run:",
+        f"- add at most {int(conf.get('recon.max_added') or 8)} repositories",
+        f"- minimum {int(conf.get('recon.min_stars') or 50)} stars unless there is a "
+        "specific advisory or exploit write-up naming the project",
+        f"- languages: {', '.join(languages) if languages else 'any'}",
+        "- github.com only",
+        "- the prioritized queue is the operator's; you only append to the agent queue",
+        "",
+        "Add targets with `add_target`, then `finish` with a summary.",
+    ]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- tools
+def _register(conn: sqlite3.Connection, tools: Tools, llm: LLM, state: dict,
+              conf: dict) -> None:
+    min_stars = int(conf.get("recon.min_stars") or 0)
+    max_added = int(conf.get("recon.max_added") or 8)
+    languages = [str(x).lower() for x in (conf.get("recon.languages") or [])]
+
+    def search(args: dict) -> str:
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return json.dumps({"error": "query is required"})
+        try:
+            data = github.search(conn, query, int(args.get("per_page") or 15))
+        except github.RateLimited as exc:
+            return json.dumps({"error": str(exc), "remaining": round(github.remaining(conn), 1)})
+        results = []
+        known = _known(conn)
+        for item in github.summarise(data, 30):
+            state["seen"] += 1
+            if item["archived"]:
+                continue
+            if min_stars and (item["stars"] or 0) < min_stars:
+                continue
+            if languages and (item["language"] or "").lower() not in languages:
+                continue
+            if item["repo"] in known:
+                continue
+            results.append(item)
+        return json.dumps({"remaining": round(github.remaining(conn), 1),
+                           "results": results[:20]}, ensure_ascii=False)
+
+    def repo_info(args: dict) -> str:
+        name = str(args.get("repo") or "").strip()
+        try:
+            data = github.repo(conn, name)
+        except github.RateLimited as exc:
+            return json.dumps({"error": str(exc)})
+        shaped = github.shape_repo(data)
+        shaped["already_known"] = shaped.get("repo") in _known(conn)
+        return json.dumps(shaped, ensure_ascii=False)
+
+    def exa(args: dict) -> str:
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return json.dumps({"error": "query is required"})
+        url = str(conf.get("recon.exa_mcp_url") or "")
+        if not url:
+            return json.dumps({"error": "recon.exa_mcp_url is not set"})
+        try:
+            if state["mcp"] is None:
+                state["mcp"] = McpClient(url, name="exa")
+            client: McpClient = state["mcp"]
+            text = client.call("web_search_exa", {
+                "query": query,
+                "numResults": max(1, min(int(args.get("num_results") or 5), 10)),
+                "objective": str(args.get("objective") or
+                                 "find public GitHub repositories worth a security audit"),
+            })
+        except McpError as exc:
+            state["mcp"] = None
+            return json.dumps({"error": str(exc)})
+        return text[:7000] or "(no content)"
+
+    def add(args: dict) -> str:
+        repo = str(args.get("repo") or "").strip()
+        reason = str(args.get("reason") or "").strip()
+        if not repo or not reason:
+            return json.dumps({"error": "repo and reason are required"})
+        if len(state["added"]) >= max_added:
+            return json.dumps({"error": f"recon.max_added={max_added} reached for this run"})
+        try:
+            host, owner, name, url = views.parse_repo(repo)
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)})
+        if host != "github.com":
+            return json.dumps({"error": "only github.com repositories are accepted"})
+        existing = conn.execute(
+            "SELECT id FROM targets WHERE host = ? AND owner = ? AND repo = ?",
+            (host, owner, name)).fetchone()
+        if existing:
+            return json.dumps({"error": "already known", "target_id": existing["id"]})
+        try:
+            score = max(0.0, min(1.0, float(args.get("score") or 0.5)))
+        except (TypeError, ValueError):
+            score = 0.5
+        signal = {"source": "recon", "reason": reason, "score": score,
+                  "at": int(time.time() * 1000), "run": "agent"}
+        with db.tx(conn):
+            position = conn.execute(
+                "SELECT COUNT(*) AS n FROM targets WHERE lane = 'agent' AND state = 'active' "
+                "AND deferred_at IS NULL AND score >= ?", (score,)).fetchone()["n"]
+            conn.execute(
+                "UPDATE targets SET position = position + 1 WHERE lane = 'agent' "
+                "AND state = 'active' AND position >= ? AND deferred_at IS NULL", (position,))
+            conn.execute(
+                """
+                INSERT INTO targets (host, owner, repo, url, state, lane, position, score,
+                                     signal_json, language, stars, size_kb, default_branch)
+                VALUES (?, ?, ?, ?, 'active', 'agent', ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (host, owner, name, url, position, score, json.dumps(signal),
+                 args.get("language"), args.get("stars"), args.get("size_kb"), None),
+            )
+            views.log_event(conn, "recon.target", "agent",
+                            {"repo": f"{owner}/{name}", "reason": reason, "score": score})
+        state["added"].append(f"{owner}/{name}")
+        return json.dumps({"added": f"{owner}/{name}", "position": position,
+                           "remaining_slots": max_added - len(state["added"])})
+
+    def finish(args: dict) -> str:
+        return json.dumps({"ok": True, "summary": str(args.get("summary") or "")[:2000]})
+
+    tools.add("github_search",
+              "Search GitHub repositories. Announced budget is spent per call (10/min "
+              "unauthenticated). Archived repos and repos below the configured star "
+              "floor are filtered out before you see them.",
+              {"query": {"type": "string",
+                         "description": "GitHub search syntax, e.g. 'language:go http server stars:>500'"},
+               "per_page": {"type": "integer"}},
+              search, ["query"])
+    tools.add("github_repo",
+              "Fetch one repository's metadata to verify it exists, is maintained and "
+              "not archived.",
+              {"repo": {"type": "string", "description": "owner/repo"}},
+              repo_info, ["repo"])
+    tools.add("exa_search",
+              "Search the web for advisories, incident write-ups and vulnerability "
+              "news. Returns page content. Use it to find projects with a security "
+              "history, then verify them with github_repo.",
+              {"query": {"type": "string"},
+               "objective": {"type": "string"},
+               "num_results": {"type": "integer"}},
+              exa, ["query"])
+    tools.add("add_target",
+              "Append a repository to the agent queue, ordered by score. Requires a "
+              "concrete reason that will be visible on the target page.",
+              {"repo": {"type": "string", "description": "owner/repo"},
+               "reason": {"type": "string", "description": "why this is worth scanning"},
+               "score": {"type": "number", "description": "0..1 priority"},
+               "language": {"type": "string"},
+               "stars": {"type": "integer"},
+               "size_kb": {"type": "integer"}},
+              add, ["repo", "reason"])
+    tools.add("finish", "End the recon pass with a summary.",
+              {"summary": {"type": "string"}}, finish, ["summary"])
+
+
+def _known(conn: sqlite3.Connection) -> set[str]:
+    """Every repo we already track. A few hundred rows; query it, do not cache it —
+    a cached set goes stale the moment the agent adds something."""
+    return {
+        f"{r['owner']}/{r['repo']}"
+        for r in conn.execute("SELECT owner, repo FROM targets WHERE state != 'ignored'")
+    }

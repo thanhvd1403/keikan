@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}keikan — overview{% endblock %}
+{% block body %}
+
+<h1>Overview</h1>
+<p class="sub">
+  recon {{ 'on' if conf['recon.enabled'] else 'off' }} ·
+  every {{ conf['recon.interval_minutes'] }} min ·
+  triage {{ 'on' if conf['triage.enabled'] else 'off' }} ·
+  {% if conf['llm.limit_daily_usd'] %}budget {{ conf['llm.limit_daily_usd']|money }}/day{% else %}no daily spend limit{% endif %}
+</p>
+
+<div class="runtime">
+  <span class="tag {{ 'ok' if runtime.worker.ok else 'bad' }}" title="{{ runtime.worker.id or '' }}">
+    worker {{ 'up' if runtime.worker.ok else (runtime.worker.why or 'down') }}
+  </span>
+  <span class="tag {{ 'ok' if runtime.llm.ok else 'warn' }}" title="{{ runtime.llm.why }}">
+    llm {{ 'ready' if runtime.llm.ok else 'not configured' }}
+  </span>
+  {% if llm_block %}
+    <span class="tag bad" title="{{ llm_block }} — scanning waits until this clears">
+      pipeline stopped
+    </span>
+  {% endif %}
+  <span class="tag {{ 'ok' if runtime.scanners.ok else 'bad' }}">
+    ast-grep {{ 'ready' if runtime.scanners.ok else 'missing' }}
+  </span>
+  <span class="tag {{ 'ok' if runtime.sandbox.backend in ('bwrap',) else 'warn' }}">
+    sandbox {{ runtime.sandbox.backend }}{% if not runtime.sandbox.rootfs_ready %} (no rootfs){% endif %}
+  </span>
+  <span class="tag">{{ runtime.free_mb|num }} MB free</span>
+  <a class="rt-link" href="/config">config →</a>
+</div>
+
+<div class="cards">
+  <div class="card"><div class="k">targets</div><div class="v">{{ data.targets|num }}</div></div>
+  <div class="card"><div class="k">scannable</div><div class="v">{{ data.scannable|num }}</div></div>
+  <div class="card warn"><div class="k">jobs open</div><div class="v">{{ data.jobs_open|num }}</div></div>
+  <div class="card hl"><div class="k">reachable</div><div class="v">{{ data.findings_reachable|num }}</div></div>
+  <div class="card"><div class="k">tokens today</div><div class="v small">{{ data.tokens_today|num }}</div></div>
+  <div class="card"><div class="k">spend today</div><div class="v small">{{ data.cost_today|money }}</div></div>
+</div>
+
+<div class="grid2">
+  <section class="panel">
+    <header>
+      <h2>Prioritized Queue <span class="pill">{{ data.user_lane }}</span></h2>
+      <a href="/queue">open →</a>
+    </header>
+    <div class="body">
+      {% if user_lane %}
+      <ul class="minilist">
+        {% for t in user_lane %}
+        <li>
+          <a href="/targets/{{ t.id }}">{{ t.owner }}/{{ t.repo }}</a>
+          <span class="muted">{{ t.language or t.host }}</span>
+          {% if t.reachable %}<span class="badge reachable">{{ t.reachable }}</span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty">Nothing prioritised. Pin something from the agent queue.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="panel">
+    <header>
+      <h2>Agent queue <span class="pill">{{ data.agent_lane }}</span></h2>
+      <a href="/queue">open →</a>
+    </header>
+    <div class="body">
+      {% if agent_lane %}
+      <ul class="minilist">
+        {% for t in agent_lane %}
+        <li>
+          <a href="/targets/{{ t.id }}">{{ t.owner }}/{{ t.repo }}</a>
+          <span class="muted">{{ t.language or t.host }}</span>
+          {% if t.has_advisory %}<span class="tag warn">advisory</span>{% endif %}
+          {% if t.reachable %}<span class="badge reachable">{{ t.reachable }}</span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty">Recon has not filled this yet.</p>
+      {% endif %}
+    </div>
+  </section>
+</div>
+
+{% if deferred_count %}
+<p class="sub" style="margin-top:-6px">
+  <a href="/queue#deferred">{{ deferred_count }} deferred target{{ '' if deferred_count == 1 else 's' }}</a>
+  — paused, still candidates.
+</p>
+{% endif %}
+
+<section class="panel">
+  <header><h2>Recent activity</h2></header>
+  <div class="body">
+    {% if events %}
+      {% for e in events %}
+      <div class="ev">
+        <span class="t">{{ e.ts|ago }}</span>
+        <span>
+          <span class="mono">{{ e.kind }}</span>
+          <span class="muted">by {{ e.actor or '?' }}</span>
+          {% if e.data %}<pre class="snippet">{{ e.data|pretty }}</pre>{% endif %}
+        </span>
+      </div>
+      {% endfor %}
+    {% else %}
+      <p class="empty">No events yet.</p>
+    {% endif %}
+  </div>
+</section>
+
+{% endblock %}

@@ -1,0 +1,109 @@
+id: py-eval
+language: Python
+severity: warning
+message: eval() executes its argument as Python
+metadata: {severity: critical, capability: rce, cwe: CWE-95}
+rule:
+  pattern: eval($X)
+---
+id: py-exec
+language: Python
+severity: warning
+message: exec() executes its argument as Python
+metadata: {severity: critical, capability: rce, cwe: CWE-95}
+rule:
+  pattern: exec($X)
+---
+id: py-os-system
+language: Python
+severity: warning
+message: os.system passes a string to the shell
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  pattern: os.system($CMD)
+---
+id: py-subprocess-shell
+language: Python
+severity: warning
+message: subprocess with shell=True goes through /bin/sh
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  all:
+    - pattern: subprocess.$FUNC($$$ARGS)
+    - has:
+        kind: keyword_argument
+        regex: "^shell\\s*=\\s*True$"
+        stopBy: end
+---
+id: py-pickle-loads
+language: Python
+severity: warning
+message: pickle.loads deserialises arbitrary objects
+metadata: {severity: high, capability: deserialization, cwe: CWE-502}
+rule:
+  pattern: pickle.loads($X)
+---
+id: py-pickle-load
+language: Python
+severity: warning
+message: pickle.load deserialises arbitrary objects
+metadata: {severity: high, capability: deserialization, cwe: CWE-502}
+rule:
+  pattern: pickle.load($X)
+---
+id: py-yaml-load
+language: Python
+severity: warning
+message: yaml.load without SafeLoader can construct arbitrary objects
+metadata: {severity: medium, capability: deserialization, cwe: CWE-502}
+rule:
+  all:
+    - pattern: yaml.load($$$ARGS)
+    - not:
+        has:
+          pattern: SafeLoader
+          stopBy: end
+---
+id: py-sql-concat
+language: Python
+severity: warning
+message: SQL built by concatenation
+metadata: {severity: medium, capability: sqli, cwe: CWE-89}
+rule:
+  pattern: $CUR.execute($A + $B)
+---
+id: py-requests-verify-off
+language: Python
+severity: warning
+message: TLS certificate verification disabled
+metadata: {severity: medium, capability: tls, cwe: CWE-295}
+rule:
+  all:
+    - pattern: requests.$METHOD($$$ARGS)
+    - has:
+        pattern: verify=False
+        stopBy: end
+---
+id: py-tempfile-mktemp
+language: Python
+severity: warning
+message: tempfile.mktemp is racy; use NamedTemporaryFile
+metadata: {severity: low, capability: race, cwe: CWE-377}
+rule:
+  pattern: tempfile.mktemp($$$ARGS)
+---
+id: py-hashlib-md5
+language: Python
+severity: warning
+message: MD5 is not collision resistant
+metadata: {severity: low, capability: weak-crypto, cwe: CWE-328}
+rule:
+  pattern: hashlib.md5($$$ARGS)
+---
+id: py-render-template-string
+language: Python
+severity: warning
+message: render_template_string compiles user input as a template
+metadata: {severity: medium, capability: ssti, cwe: CWE-1336}
+rule:
+  pattern: render_template_string($X)

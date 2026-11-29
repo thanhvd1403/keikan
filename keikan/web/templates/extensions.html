@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}keikan — extensions{% endblock %}
+{% block body %}
+
+<h1>Extensions</h1>
+<p class="sub">
+  Skills (markdown instructions), tools (JSON schema + python entrypoint), MCP servers (stdio command).
+  Nothing here executes until the worker loads it — and MCP binaries must be on the allowlist.
+</p>
+
+<section class="panel">
+  <header><h2>Register</h2></header>
+  <div class="body">
+    <form method="post" action="/extensions/add">
+      <div class="row">
+        <div class="shrink">
+          <label for="kind">kind</label>
+          <select id="kind" name="kind">
+            <option value="skill">skill</option>
+            <option value="tool">tool</option>
+            <option value="mcp">mcp</option>
+          </select>
+        </div>
+        <div>
+          <label for="name">name</label>
+          <input id="name" type="text" name="name" placeholder="cve-lookup" required>
+        </div>
+      </div>
+      <div class="field">
+        <label for="spec">spec (JSON)</label>
+        <textarea id="spec" name="spec" rows="6" placeholder='{"description": "...", "command": "npx", "args": ["-y", "@example/mcp"]}' required></textarea>
+      </div>
+      <button type="submit" class="primary">register</button>
+    </form>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="body flush">
+    {% if rows %}
+    <table>
+      <thead><tr><th>kind</th><th>name</th><th>spec</th><th>added</th><th>state</th><th></th></tr></thead>
+      <tbody>
+      {% for e in rows %}
+        <tr>
+          <td><span class="badge">{{ e.kind }}</span></td>
+          <td class="mono">{{ e.name }}</td>
+          <td><pre class="snippet">{{ e.spec|pretty }}</pre></td>
+          <td class="muted mono">{{ e.created_at|ago }}</td>
+          <td>
+            <span class="badge {{ 'done' if e.enabled else 'ignored' }}">{{ 'enabled' if e.enabled else 'disabled' }}</span>
+          </td>
+          <td>
+            <form method="post" action="/extensions/toggle">
+              <input type="hidden" name="id" value="{{ e.id }}">
+              <button type="submit">{{ 'disable' if e.enabled else 'enable' }}</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+      <p class="empty">Nothing registered. Skills and tools are loaded by the worker at startup.</p>
+    {% endif %}
+  </div>
+</section>
+
+{% endblock %}

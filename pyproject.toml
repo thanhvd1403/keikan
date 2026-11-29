@@ -1,0 +1,29 @@
+[project]
+name = "keikan"
+version = "0.1.0"
+description = "Autonomous public-repo security scanner: queue, scan, triage, report."
+readme = "README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "thanhvd1403" }]
+requires-python = ">=3.12"
+dependencies = [
+    "starlette>=0.37",
+    "uvicorn>=0.30",
+    "jinja2>=3.1",
+]
+
+[project.optional-dependencies]
+# worker only; the web UI must stay runnable on a machine with just the above
+worker = [
+    "httpx>=0.27",
+    # ships the ast-grep binary as a wheel, so the VM never needs a Rust toolchain
+    "ast-grep-cli>=0.36",
+]
+
+[project.scripts]
+keikan = "keikan.__main__:main"
+
+[tool.uv]
+# Nothing here may require a C compiler: the target VM has 0.5 vCPU and no budget for builds.
+compile-bytecode = true

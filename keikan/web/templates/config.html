@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}keikan — config{% endblock %}
+{% block body %}
+
+<h1>Config</h1>
+<p class="sub">
+  JSON values, applied on the next worker tick — no redeploy, no restart.
+  Defaults live in <span class="mono">keikan/config.py</span>; anything saved here overrides them.
+</p>
+
+{% set total = sections|map(attribute='rows')|map('length')|sum %}
+<div class="cfg-search">
+  <input type="search" id="cfg-q" autocomplete="off" spellcheck="false"
+         placeholder="filter keys and descriptions…" aria-label="Filter config keys">
+  <span class="cfg-count" id="cfg-count">{{ total }} keys</span>
+</div>
+
+{# Native <details>: collapsed by default, works without JS, and the search flattens
+   the panels into one list of matching keys instead of opening everything. #}
+<div data-config-groups>
+{% for g in sections %}
+<details class="panel cfg-group" data-group="{{ g.id }}"{% if g.id == open_group %} open{% endif %}>
+  <summary>
+    <h2>{{ g.label }}</h2>
+    <span class="muted mono cfg-n">{{ g.rows|length }} key{{ '' if g.rows|length == 1 else 's' }}</span>
+    <p class="cfg-blurb">{{ g.blurb }}</p>
+  </summary>
+  <div class="body flush">
+    <table>
+      <tbody>
+      {% for r in g.rows %}
+        <tr data-search="{{ (r.key ~ ' ' ~ r.desc)|lower }}"
+            {%- if r.changed %} class="nondefault" title="changed from the default"{% endif %}>
+          <td class="cfg-key">
+            <div class="cfg-key-line">
+              <span class="mono">{{ r.key }}</span>
+              {%- if r.unused %} <span class="tag">unused</span>{% endif %}
+            </div>
+            {% if r.desc %}<div class="cfg-desc">{{ r.desc }}</div>{% endif %}
+          </td>
+          <td>
+            <form method="post" action="/config/set" id="cfg-{{ g.id }}-{{ loop.index }}">
+              <input type="hidden" name="key" value="{{ r.key }}">
+              <input type="hidden" name="open" value="{{ g.id }}">
+              {% if r.text %}
+                {# free text: posted as-is, stored as a JSON string, no quoting to type #}
+                <input type="hidden" name="kind" value="text">
+                <textarea class="config-value config-text" name="value"
+                          rows="{{ [[r.text_value.count('\n') + 1, 4]|max, 10]|min }}"
+                          placeholder="plain text · empty = defaults only">{{ r.text_value }}</textarea>
+              {% else %}
+                {# compact by default: size to the value's real line count, 2–6 rows #}
+                {% set pretty = r.value|pretty %}
+                <textarea class="config-value" name="value"
+                          rows="{{ [[pretty.count('\n') + 1, 2]|max, 6]|min }}">{{ pretty }}</textarea>
+              {% endif %}
+            </form>
+            {% if r.hint %}<div class="cfg-hint">{{ r.hint }}</div>{% endif %}
+          </td>
+          <td class="cfg-act">
+            <button type="submit" form="cfg-{{ g.id }}-{{ loop.index }}" class="primary">save</button>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</details>
+{% endfor %}
+</div>
+
+{% if not sections %}
+  {# `rows` only exists when the template is newer than the running Python process. #}
+  {% if rows is defined %}
+    <p class="empty">This page is newer than the running web process. Restart it to load the grouped config.</p>
+  {% else %}
+    <p class="empty">No config rows. Run <span class="mono">python -m keikan init</span> to load defaults.</p>
+  {% endif %}
+{% endif %}
+<p class="empty" id="cfg-empty" hidden>No key or description matches that filter.</p>
+
+{% endblock %}

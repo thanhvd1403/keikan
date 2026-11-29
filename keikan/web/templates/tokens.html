@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}keikan — tokens{% endblock %}
+{% block body %}
+
+<h1>Tokens</h1>
+<p class="sub">
+  every LLM call is a row, so these numbers can be audited per target rather than trusted as a counter.
+  cost comes from the provider when it reports one (OpenCode Go sends <span class="mono">opencode.list_cost</span>),
+  otherwise from <span class="mono">llm.pricing</span> ·
+  per-job token budget {{ conf['triage.budget_per_target']|num if conf['triage.budget_per_target'] else 'unlimited' }}
+</p>
+
+<div class="cards">
+  <div class="card"><div class="k">tokens today</div><div class="v">{{ today.tokens|num }}</div></div>
+  <div class="card"><div class="k">spend today</div><div class="v">{{ today.cost|money }}</div></div>
+  <div class="card"><div class="k">calls (all time)</div><div class="v">{{ totals.calls|num }}</div></div>
+  <div class="card"><div class="k">spend (all time)</div><div class="v small">{{ totals.cost_usd|money }}</div></div>
+  <div class="card"><div class="k">cache read</div><div class="v small">{{ totals.tokens_cached|num }}</div></div>
+  <div class="card"><div class="k">cache write</div><div class="v small">{{ totals.tokens_cached_write|num }}</div></div>
+</div>
+
+<section class="panel">
+  <header>
+    <h2>Spend limits</h2>
+    <span class="muted mono">rolling windows · hitting one stops all scanning · 0 = no limit</span>
+  </header>
+  <div class="body flush">
+    <table>
+      <thead>
+        <tr><th>window</th><th class="num">spent</th><th class="num">limit</th><th class="num">calls</th><th style="width:34%">used</th></tr>
+      </thead>
+      <tbody>
+      {% for w in windows %}
+        <tr>
+          <td class="mono">{{ w.label }}</td>
+          <td class="num {{ 'bad' if w.over }}">{{ w.spent|money }}</td>
+          <td class="num muted">{{ w.limit|money if w.limit else '—' }}</td>
+          <td class="num muted">{{ w.calls|num }}</td>
+          <td>
+            {% if w.limit %}
+              <div class="bar"><i style="width: {{ w.pct|round(1) }}%; background: {{ 'var(--red)' if w.over else 'var(--green)' }}"></i></div>
+              <span class="muted mono">{{ w.pct|round(0)|int }}%</span>
+            {% else %}
+              <span class="muted">not limited</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <header><h2>By day</h2></header>
+  <div class="body flush">
+    {% if days %}
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>day</th><th>purpose</th><th>model</th><th class="num">calls</th><th class="num">in</th><th class="num">out</th><th class="num hide-sm">cache r</th><th class="num hide-sm">cache w</th><th class="num">cost</th></tr>
+      </thead>
+      <tbody>
+      {% for d in days %}
+        <tr>
+          <td class="mono">{{ d.day }}</td>
+          <td class="mono">{{ d.purpose }}</td>
+          <td class="mono muted">{{ d.model }}</td>
+          <td class="num">{{ d.calls|num }}</td>
+          <td class="num">{{ d.tokens_in|num }}</td>
+          <td class="num">{{ d.tokens_out|num }}</td>
+          <td class="num hide-sm muted">{{ d.tokens_cached|num }}</td>
+          <td class="num hide-sm muted">{{ d.tokens_cached_write|num }}</td>
+          <td class="num">{{ d.cost_usd|money }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+      <p class="empty">No LLM calls recorded. Phase 1 runs with zero tokens — this stays empty until triage is enabled.</p>
+    {% endif %}
+  </div>
+</section>
+
+<section class="panel">
+  <header><h2>Most expensive jobs</h2></header>
+  <div class="body flush">
+    {% if by_job %}
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th class="num">job</th><th>repository</th><th>state</th><th class="num">calls</th><th class="num">tokens</th><th class="num">cost</th><th style="width:160px">budget</th></tr>
+      </thead>
+      <tbody>
+      {% for j in by_job %}
+        <tr>
+          <td class="num">{{ j.job_id }}</td>
+          <td><a href="/targets/{{ j.target_id }}">{{ j.owner }}/{{ j.repo }}</a></td>
+          <td><span class="badge {{ j.state }}">{{ j.state }}</span></td>
+          <td class="num">{{ j.calls|num }}</td>
+          <td class="num">{{ j.tokens_used|num }}</td>
+          <td class="num">{{ j.cost|money }}</td>
+          <td>
+            {% if j.token_budget %}
+              {% set pct = j.tokens_used / j.token_budget * 100 %}
+              <div class="bar"><i style="width: {{ [pct, 100]|min|round(1) }}%; background: {{ 'var(--red)' if pct >= 100 else 'var(--green)' }}"></i></div>
+              <span class="muted mono">{{ pct|round(0)|int }}% of {{ j.token_budget|num }}</span>
+            {% else %}
+              <span class="muted">unlimited</span>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+      <p class="empty">No per-job spend yet.</p>
+    {% endif %}
+  </div>
+</section>
+
+{% endblock %}

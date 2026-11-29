@@ -1,0 +1,186 @@
+"""Configuration: defaults in code, overrides in the `config` table.
+
+Every value is JSON so the dashboard can edit it generically and the types stay
+honest. Defaults live here (not in SQL) so a fresh DB is fully functional.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+
+DEFAULTS: dict[str, Any] = {    # --- queue -------------------------------------------------------------
+    "queue.target_size": 25,          # keep at least this many scannable targets
+    "queue.max_active_jobs": 1,       # 0.5 vCPU: never more than one
+    "queue.max_attempts": 3,
+    "queue.defer_days_after_failure": 7,
+    "queue.rescan_after_days": 14,
+    "queue.pump_seconds": 5,          # idle fill: how often the slot is refilled
+    "queue.global_paused": False,     # the top-bar switch; nothing starts while true
+    "queue.retry_backoff_minutes": 2, # first retry; doubles per attempt
+
+    # --- worker ------------------------------------------------------------
+    "worker.enabled": True,
+    "worker.tick_seconds": 5,
+    "worker.lease_minutes": 30,       # a full scan + triage, not a stage
+    "worker.heartbeat_seconds": 15,
+    "worker.job_dir": "var/jobs",     # per-job scratch + sandbox root, deleted on finish
+
+    # --- llm ---------------------------------------------------------------
+    # OpenCode Go: OpenAI-compatible chat completions. The adapter sends a client
+    # user agent and a stable per-conversation `x-opencode-session` header, which Go
+    # requires for routing and prompt caching. A key from the OpenCode Console is the
+    # only credential needed.
+    "llm.base_url": "https://opencode.ai/zen/go/v1",
+    "llm.api_key_env": ["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY", "KEIKAN_LLM_KEY"],
+    "llm.model": "deepseek-v4.1-flash",
+    "llm.providers": ["opencode-go", "opencode"],  # stripped from the wire model name
+    "llm.timeout_s": 120,
+    "llm.max_output_tokens": 2048,
+
+    # Prices per 1M tokens, only used when the provider does not report a cost.
+    # OpenCode Go reports `opencode.list_cost` on every response, so these can stay 0.
+    "llm.pricing": [
+        {"model": "*", "in": 0.0, "out": 0.0, "cache_read": 0.0, "cache_write": 0.0},
+    ],
+
+    # Dollar windows. 0 = no limit. Rolling windows, not calendar: a budget that
+    # resets at midnight punishes the operator for running at 23:50.
+    "llm.limit_5h_usd": 0.0,
+    "llm.limit_daily_usd": 0.0,
+    "llm.limit_weekly_usd": 0.0,
+
+    # --- scoring -----------------------------------------------------------
+    "scoring.weights": {
+        "bounty": 100.0,
+        "advisory": 40.0,
+        "freshness": 25.0,
+        "reach": 20.0,
+        "language": 15.0,
+        "cost": 30.0,
+        "repeat": 50.0,
+    },
+
+    # --- recon -------------------------------------------------------------
+    "recon.enabled": True,
+    "recon.interval_minutes": 240,    # one agent pass every 4h: enough to refill, cheap
+    "recon.sources": ["github_search", "github_advisories", "osv"],
+    "recon.min_stars": 50,
+    "recon.languages": [],            # empty = every ast-grep language
+    "recon.max_per_run": 50,
+    "recon.github_token_env": "KEIKAN_GITHUB_TOKEN",   # optional: raises 10/min to 30/min
+    "recon.exa_mcp_url": "https://mcp.exa.ai/mcp",     # free hosted MCP, no key
+    "recon.model": "",                # empty = llm.model
+    "recon.max_steps": 14,
+    "recon.max_added": 8,             # a queue that grows 50/night never gets scanned
+    # Free-text steering, appended to the recon system prompt. Empty = defaults only.
+    "recon.instructions": "",
+
+    # --- scanning ----------------------------------------------------------
+    "scan.tools": ["ast-grep", "gitleaks"],
+    "scan.rules_dir": "",             # empty = the bundled pack in keikan/rules
+    "scan.timeout_s": 900,
+    "scan.max_repo_mb": 200,
+    "scan.cache_dir": "var/cache/repos",
+    "scan.cache_cap_mb": 2048,
+    "scan.max_findings": 400,
+    "scan.min_available_mb": 220,     # refuse to start a scan below this
+
+    # --- triage (the token gate) -------------------------------------------
+    "triage.enabled": True,
+    "triage.l1_model": "opencode-go/deepseek-v4.1-flash",
+    "triage.l2_model": "opencode-go/deepseek-v4.1-flash",
+    "triage.budget_per_target": 0,      # tokens per job; 0 = unlimited ($ limits still apply)
+    "triage.max_stage2_per_job": 10,
+    "triage.max_findings_per_job": 15,   # candidates handed to the agent, best first
+    "triage.model": "",                  # empty = triage.l1_model
+
+    # --- agent / sandbox ---------------------------------------------------
+    "agent.max_steps": 18,
+    "agent.max_seconds": 600,
+    "agent.bash_timeout_s": 120,
+    "agent.max_output_kb": 32,
+    "agent.bash_net": True,              # apt / npm / pip need the network
+    "sandbox.backend": "auto",           # auto | bwrap | local
+    "sandbox.allow_local": False,        # local is a dev convenience, not a sandbox
+    "sandbox.rootfs": "/var/lib/keikan/rootfs",   # base tree, copied per job
+    "sandbox.mem_mb": 320,               # apt+npm under 500 MB total needs a hard cap
+    "sandbox.cpu_percent": 90,
+    "sandbox.min_free_mb": 1500,         # refuse to copy a rootfs below this
+    "sandbox.keep_env": False,           # True keeps the per-job rootfs for debugging
+
+    # --- notifications -----------------------------------------------------
+    "notify.channel": "telegram",     # telegram | ntfy | none
+    "notify.telegram_chat_id": "",
+    "notify.telegram_token_env": "KEIKAN_TELEGRAM_TOKEN",
+    "notify.ntfy_url": "https://ntfy.sh",
+    "notify.ntfy_topic_env": "KEIKAN_NTFY_TOPIC",
+    "notify.on": ["job_failed", "job_done_reachable"],
+    "notify.max_per_hour": 12,
+}
+
+# Dollar windows, shared by the budget gate and the tokens page. Rolling, not calendar.
+COST_WINDOWS = (
+    ("5-hour", 5 * 3600, "llm.limit_5h_usd"),
+    ("daily", 24 * 3600, "llm.limit_daily_usd"),
+    ("weekly", 7 * 86400, "llm.limit_weekly_usd"),
+)
+
+
+def load(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Defaults deep-merged with the `config` table."""
+    merged = json.loads(json.dumps(DEFAULTS))
+    for row in conn.execute("SELECT key, value FROM config"):
+        try:
+            merged[row["key"]] = json.loads(row["value"])
+        except json.JSONDecodeError:
+            continue
+    return merged
+
+
+def get(conn: sqlite3.Connection, key: str, fallback: Any = None) -> Any:
+    row = conn.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return DEFAULTS.get(key, fallback)
+    try:
+        return json.loads(row["value"])
+    except json.JSONDecodeError:
+        return DEFAULTS.get(key, fallback)
+
+
+def set_value(conn: sqlite3.Connection, key: str, value: Any, actor: str = "user") -> None:
+    """Raises ValueError for unparseable input so callers can show a message."""
+    from . import db as dbmod
+
+    payload = json.dumps(value)
+    with dbmod.tx(conn):
+        conn.execute(
+            """
+            INSERT INTO config (key, value, updated_at, updated_by)
+            VALUES (?, ?, unixepoch()*1000, ?)
+            ON CONFLICT(key) DO UPDATE
+               SET value = excluded.value,
+                   updated_at = excluded.updated_at,
+                   updated_by = excluded.updated_by
+            """,
+            (key, payload, actor),
+        )
+
+
+def seed_defaults(conn: sqlite3.Connection) -> int:
+    """Write every default into the table so the UI can show and edit them."""
+    from . import db as dbmod
+
+    existing = {row["key"] for row in conn.execute("SELECT key FROM config")}
+    added = 0
+    with dbmod.tx(conn):
+        for key, value in DEFAULTS.items():
+            if key in existing:
+                continue
+            conn.execute(
+                "INSERT INTO config (key, value, updated_by) VALUES (?, ?, 'defaults')",
+                (key, json.dumps(value)),
+            )
+            added += 1
+    return added

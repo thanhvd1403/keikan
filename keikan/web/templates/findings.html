@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}keikan — findings{% endblock %}
+{% macro chips(name, options, selected, label) -%}
+<div class="fgroup">
+  <span class="flabel">{{ label }}</span>
+  <div class="chips">
+    <input type="hidden" name="{{ name }}" value="">
+    {% for opt in options %}
+      <label class="chip">
+        <input type="checkbox" name="{{ name }}" value="{{ opt }}" {{ 'checked' if opt in selected }}>
+        <span>{{ opt }}</span>
+      </label>
+    {% endfor %}
+  </div>
+</div>
+{%- endmacro %}
+{% block body %}
+
+<h1>Findings</h1>
+<p class="sub">{{ rows|length }} shown · by {{ 'severity' if sort == 'severity' else 'newest first' }} · every row opens the agent's triage report: assessment, verification steps, evidence and confidence.</p>
+
+<section class="panel">
+  <div class="body">
+    <form method="get" action="/findings" class="filters">
+      {{ chips('triage', ['open', 'reachable', 'uncertain', 'pending', 'unreachable', 'duplicate'], triage, 'verdict') }}
+      {{ chips('severity', ['critical', 'high', 'medium', 'low', 'info', 'unknown'], severity, 'severity') }}
+      {{ chips('capability', caps, capability, 'capability') }}
+      <div class="fgroup">
+        <span class="flabel">sort</span>
+        <select id="sort" name="sort">
+          <option value="severity" {{ 'selected' if sort == 'severity' }}>severity</option>
+          <option value="found" {{ 'selected' if sort == 'found' }}>found (newest)</option>
+        </select>
+      </div>
+      <div class="fgroup">
+        <span class="flabel">&nbsp;</span>
+        <button type="submit" class="primary">filter</button>
+      </div>
+    </form>
+    <p class="fhint">Pick as many as you like in a group; nothing picked in a group means every value.</p>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="body flush">
+    {% if rows %}
+    <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>verdict</th><th>severity</th><th>repository</th><th>rule</th><th>location</th><th class="hide-sm">capability</th><th>found</th></tr>
+      </thead>
+      <tbody>
+      {% for f in rows %}
+        <tr>
+          <td><span class="badge {{ f.triage_state }}">{{ f.triage_state }}</span></td>
+          <td><span class="badge {{ f.severity }}">{{ f.severity }}</span></td>
+          <td><a href="/targets/{{ f.target_id }}">{{ f.owner }}/{{ f.repo }}</a></td>
+          <td><a class="mono" href="/findings/{{ f.id }}" title="{{ f.tool }}">{{ f.rule_id }}</a></td>
+          <td><a class="mono" href="/findings/{{ f.id }}" title="{{ f.message or '' }}">{{ f.path }}{% if f.line %}:{{ f.line }}{% endif %}</a></td>
+          <td class="mono hide-sm">{{ f.capability or '—' }}</td>
+          <td class="muted mono nowrap" title="{{ f.created_at|ts }}">{{ f.created_at|ago }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% else %}
+      <p class="empty">No findings match. Run a scan, or widen the filters.</p>
+    {% endif %}
+  </div>
+</section>
+
+{% endblock %}

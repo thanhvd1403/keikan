@@ -1,0 +1,617 @@
+/* keikan dashboard — palette: Catppuccin Mocha (MIT); code font: Fira Code (OFL-1.1). */
+@font-face {
+  font-family: "Fira Code";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/static/fonts/FiraCode-Regular.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: dark;
+
+  --bg: #181825;          /* mantle  — page */
+  --bg-deep: #11111b;     /* crust   — inputs, code */
+  --panel: #1e1e2e;       /* base    — cards */
+  --panel-2: #26263a;     /* hover / table head */
+  --line: #313244;        /* surface0 */
+  --line-soft: #292a3a;
+
+  --fg: #cdd6f4;          /* text       12.2:1 */
+  --fg-dim: #bac2de;      /* subtext1 */
+  --muted: #a6adc8;       /* subtext0    7.9:1 */
+  --muted-2: #7f849c;     /* overlay1    4.8:1 */
+
+  --blue: #89b4fa;
+  --sapphire: #74c7ec;
+  --sky: #89dceb;
+  --teal: #94e2d5;
+  --green: #a6e3a1;
+  --yellow: #f9e2af;
+  --peach: #fab387;
+  --maroon: #eba0ac;
+  --red: #f38ba8;
+  --mauve: #cba6f7;
+  --pink: #f5c2e7;
+  --lavender: #b4befe;
+
+  --mono: "Fira Code", ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif;
+  --radius: 10px;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.55 var(--sans);
+  -webkit-text-size-adjust: 100%;
+}
+
+a { color: var(--blue); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* ---------------------------------------------------------------- chrome */
+.topbar {
+  display: flex; align-items: center; gap: 22px;
+  padding: 0 20px; height: 52px;
+  background: var(--bg-deep);
+  border-bottom: 1px solid var(--line);
+  position: sticky; top: 0; z-index: 20;
+}
+.brand { font-weight: 600; letter-spacing: .02em; color: var(--fg); white-space: nowrap; }
+.brand .ver { color: var(--muted-2); font: 11px var(--mono); margin-left: 6px; }
+.topbar nav { display: flex; gap: 2px; flex-wrap: wrap; }
+.topbar nav a {
+  color: var(--muted); padding: 6px 11px; border-radius: 7px; font-size: 13px;
+  border-bottom: 2px solid transparent;
+}
+.topbar nav a:hover { color: var(--fg); background: var(--panel); text-decoration: none; }
+.topbar nav a.active { color: var(--fg); background: var(--panel-2); border-bottom-color: var(--mauve); }
+
+.global-switch { margin-left: auto; order: 2; }
+.global-switch button {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase;
+}
+.global-switch button span { font-family: var(--mono); }
+.global-switch button.is-running {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 42%, transparent);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+}
+.global-switch button.is-running:hover { color: var(--green); border-color: var(--green); }
+.global-switch button.is-paused {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 45%, transparent);
+  background: color-mix(in srgb, var(--red) 13%, transparent);
+}
+.global-switch button.is-paused:hover { color: var(--red); border-color: var(--red); }
+/* Not the operator's pause: the LLM cannot run, so the whole pipeline is stopped. */
+.global-switch button.is-locked {
+  color: var(--yellow);
+  border-color: color-mix(in srgb, var(--yellow) 42%, transparent);
+  background: color-mix(in srgb, var(--yellow) 12%, transparent);
+  cursor: default;
+  /* readable: this is the reason nothing runs, not a dead control */
+  opacity: .9;
+}
+
+main { padding: 22px; max-width: 1320px; margin: 0 auto; }
+
+h1 { font-size: 19px; margin: 0 0 4px; font-weight: 600; letter-spacing: -.01em; }
+h2 { font-size: 12px; margin: 0; font-weight: 600; color: var(--muted);
+     text-transform: uppercase; letter-spacing: .08em; }
+p.sub { color: var(--muted); margin: 0 0 20px; font-size: 13px; }
+
+/* ---------------------------------------------------------------- cards */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 22px; }
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 14px 15px;
+}
+.card .k { color: var(--muted-2); font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; }
+.card .v { font: 600 21px/1.25 var(--mono); margin-top: 7px; font-variant-numeric: tabular-nums; }
+.card .v.small { font-size: 15px; }
+.card.hl { border-color: #2f4a33; }
+.card.hl .v { color: var(--green); }
+.card.warn .v { color: var(--yellow); }
+
+/* ---------------------------------------------------------------- panels */
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 20px; }
+.panel > header {
+  padding: 12px 16px; border-bottom: 1px solid var(--line);
+  display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+}
+.panel > .body { padding: 15px 16px; }
+.panel > .body.flush { padding: 0; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 9px 13px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
+th { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: .07em;
+     font-weight: 600; background: var(--panel-2); white-space: nowrap; }
+tbody tr:hover { background: var(--panel-2); }
+tbody tr:last-child td { border-bottom: none; }
+td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+td.mono, .mono { font-family: var(--mono); font-size: 12px; }
+.nowrap { white-space: nowrap; }
+td.muted, .muted { color: var(--muted); }
+tr.dim td { opacity: .55; }
+
+/* ---------------------------------------------------------------- badges
+   One color variable per state, tinted with color-mix so every badge shares the
+   same shape. Falls back to plain text color if color-mix is unsupported. */
+.badge, .tag, .pill {
+  display: inline-block; padding: 1px 7px; border-radius: 999px;
+  font-size: 11px; font-family: var(--mono); white-space: nowrap;
+  --c: var(--muted);
+  color: var(--c);
+  border: 1px solid var(--line);
+}
+.badge {
+  border-color: color-mix(in srgb, var(--c) 38%, transparent);
+  background: color-mix(in srgb, var(--c) 13%, transparent);
+}
+.pill {
+  color: var(--fg-dim);
+  border-color: color-mix(in srgb, var(--mauve) 40%, transparent);
+  background: color-mix(in srgb, var(--mauve) 14%, transparent);
+}
+.tag {
+  color: var(--muted);
+  border-color: var(--line);
+  border-radius: 5px; font-size: 10.5px; padding: 0 6px;
+  background: color-mix(in srgb, var(--muted) 10%, transparent);
+}
+.tag.warn { --c: var(--yellow); color: var(--yellow);
+  border-color: color-mix(in srgb, var(--yellow) 40%, transparent);
+  background: color-mix(in srgb, var(--yellow) 12%, transparent); }
+.tag.info { --c: var(--sapphire); color: var(--sapphire);
+  border-color: color-mix(in srgb, var(--sapphire) 40%, transparent);
+  background: color-mix(in srgb, var(--sapphire) 12%, transparent); }
+.tag.state-failed { color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 40%, transparent);
+  background: color-mix(in srgb, var(--red) 11%, transparent); }
+.tag.state-scanned { color: var(--muted-2);
+  border-color: color-mix(in srgb, var(--muted-2) 40%, transparent);
+  background: color-mix(in srgb, var(--muted-2) 11%, transparent); }
+.tag.state-retry { color: var(--yellow);
+  border-color: color-mix(in srgb, var(--yellow) 40%, transparent);
+  background: color-mix(in srgb, var(--yellow) 11%, transparent); }
+.tag.ok { color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 40%, transparent);
+  background: color-mix(in srgb, var(--green) 11%, transparent); }
+.tag.bad { color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 40%, transparent);
+  background: color-mix(in srgb, var(--red) 11%, transparent); }
+
+/* runtime strip: the four facts that decide whether anything will run */
+.runtime { display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin: 0 0 20px; font-size: 12px; }
+.runtime .tag { max-width: 46ch; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.runtime .rt-link { margin-left: auto; color: var(--muted); }
+
+/* confidence bands: the word matters more than the number */
+.tag.conf-high { color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 40%, transparent);
+  background: color-mix(in srgb, var(--green) 11%, transparent); }
+.tag.conf-mid { color: var(--yellow);
+  border-color: color-mix(in srgb, var(--yellow) 40%, transparent);
+  background: color-mix(in srgb, var(--yellow) 11%, transparent); }
+.tag.conf-low { color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 40%, transparent);
+  background: color-mix(in srgb, var(--red) 11%, transparent); }
+.tag.conf-none { color: var(--muted-2);
+  border-color: color-mix(in srgb, var(--muted-2) 40%, transparent);
+  background: color-mix(in srgb, var(--muted-2) 11%, transparent); }
+
+/* the triage report: markdown subset, escaped first, so these are the only tags */
+.prose { word-break: break-word; line-height: 1.6; font-size: 13.5px; max-width: 92ch; }
+.prose > :first-child { margin-top: 0; }
+.prose > :last-child { margin-bottom: 0; }
+.prose p { margin: 0 0 10px; }
+.prose h3, .prose h4, .prose h5 {
+  margin: 18px 0 6px; font-size: 11.5px; font-weight: 600; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .07em;
+}
+.prose ul, .prose ol { margin: 0 0 10px; padding-left: 20px; }
+.prose li { margin: 3px 0; }
+.prose code { font-family: var(--mono); font-size: 12px; color: var(--fg-dim);
+  background: var(--bg-deep); border: 1px solid var(--line-soft);
+  border-radius: 4px; padding: 0 4px; }
+.prose pre { margin: 0 0 10px; padding: 10px 12px; overflow-x: auto;
+  background: var(--bg-deep); border: 1px solid var(--line); border-radius: 8px; }
+.prose pre code { border: none; padding: 0; background: none; }
+.prose strong { color: var(--fg); font-weight: 600; }
+
+/* numbered verification steps, one per line */
+.steps { margin: 0; padding-left: 22px; }
+.steps li { margin: 7px 0; line-height: 1.55; }
+.steps li p { margin: 0; }
+.steps code { font-family: var(--mono); font-size: 12px; color: var(--fg-dim);
+  background: var(--bg-deep); border: 1px solid var(--line-soft);
+  border-radius: 4px; padding: 0 4px; }
+
+pre.code { background: var(--bg-deep); border: 1px solid var(--line);
+  border-radius: 8px; padding: 12px 14px; overflow-x: auto; font-size: 12.5px;
+  line-height: 1.5; }
+
+.badge.critical { --c: var(--red); }
+.badge.high     { --c: var(--peach); }
+.badge.medium   { --c: var(--yellow); }
+.badge.low      { --c: var(--blue); }
+.badge.info     { --c: var(--sky); }
+
+.badge.reachable   { --c: var(--green); }
+.badge.unreachable { --c: var(--muted-2); }
+.badge.uncertain   { --c: var(--yellow); }
+.badge.pending     { --c: var(--blue); }
+.badge.duplicate   { --c: var(--muted-2); }
+
+.badge.active      { --c: var(--teal); }
+.badge.done        { --c: var(--green); }
+.badge.failed,
+.badge.error       { --c: var(--red); }
+.badge.ignored,
+.badge.archived    { --c: var(--muted-2); }
+.badge.queued,
+.badge.scanning,
+.badge.fetching,
+.badge.triaging,
+.badge.reporting   { --c: var(--sapphire); }
+.badge.paused      { --c: var(--peach); }
+
+/* ---------------------------------------------------------------- controls */
+button, .btn {
+  font: 12px var(--mono); color: var(--muted); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 7px;
+  padding: 6px 10px; cursor: pointer; line-height: 1;
+  transition: border-color .12s, color .12s, background .12s;
+}
+button:hover, .btn:hover { border-color: var(--blue); color: var(--blue); text-decoration: none; }
+button.primary, .btn.primary {
+  border-color: color-mix(in srgb, var(--blue) 50%, transparent);
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+  color: var(--blue);
+}
+button.danger:hover { border-color: var(--red); color: var(--red); }
+button:disabled { opacity: .4; cursor: default; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 2px solid var(--lavender); outline-offset: 1px;
+}
+
+.icon { display: inline-flex; align-items: center; justify-content: center; padding: 0; width: 30px; height: 30px; }
+.icon .ico { display: block; }
+.ico { vertical-align: middle; }
+
+.act { display: inline; }
+.act button { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; }
+/* pinned state is carried by the icon itself; the tint reinforces it */
+.act button.is-pinned {
+  color: var(--peach);
+  border-color: color-mix(in srgb, var(--peach) 45%, transparent);
+  background: color-mix(in srgb, var(--peach) 14%, transparent);
+}
+.act button.is-pinned:hover { color: var(--peach); border-color: var(--peach); }
+.act button.is-play {
+  color: var(--green);
+  border-color: color-mix(in srgb, var(--green) 42%, transparent);
+  background: color-mix(in srgb, var(--green) 12%, transparent);
+}
+.act button.is-play:hover { color: var(--green); border-color: var(--green); }
+.act button.is-running {
+  color: var(--yellow);
+  border-color: color-mix(in srgb, var(--yellow) 42%, transparent);
+  background: color-mix(in srgb, var(--yellow) 12%, transparent);
+}
+.act button.is-running:hover { color: var(--yellow); border-color: var(--yellow); }
+
+form.inline { display: inline; }
+
+input[type=text], input[type=search], input[type=number], textarea, select {
+  font: 13px var(--mono); color: var(--fg); background: var(--bg-deep);
+  border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; width: 100%;
+}
+input::placeholder, textarea::placeholder { color: var(--muted-2); }
+input:focus, textarea:focus, select:focus { outline: none; border-color: var(--blue); }
+textarea { resize: vertical; min-height: 90px; line-height: 1.45; }
+/* config rows are a list of small JSON values: the 90px default wastes a screen of
+   height when there are 70 of them. Scroll inside instead of growing the row. */
+textarea.config-value { min-height: 0; height: auto; padding: 6px 8px; font-size: 12px;
+  line-height: 1.35; resize: vertical; }
+
+/* ----------------------------------------------------------------- config page
+   One panel per area, collapsed by default; a filter that flattens the panels; and
+   rows that stay compact: key, description on the left, the value on the right. */
+.cfg-search { display: flex; gap: 10px; align-items: center; margin: 0 0 16px; }
+.cfg-search input[type=search] { flex: 1; min-width: 0; }
+.cfg-count { color: var(--muted-2); font: 11.5px var(--mono); white-space: nowrap; }
+.cfg-group { margin-bottom: 16px; }
+/* Collapsed by default: the summary is the whole header, so it can be a native
+   <details> toggle instead of JS state. */
+.cfg-group > summary {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: 6px 8px; padding: 11px 16px; cursor: pointer; list-style: none;
+}
+.cfg-group > summary::-webkit-details-marker { display: none; }
+.cfg-group > summary::before {
+  content: "▸"; font-size: 9px; line-height: 1; color: var(--muted-2);
+}
+.cfg-group[open] > summary::before { content: "▾"; color: var(--fg-dim); }
+.cfg-group > summary .cfg-n { margin-left: auto; }
+.cfg-group > summary:hover h2 { color: var(--fg-dim); }
+.cfg-group[open] > summary { border-bottom: 1px solid var(--line); }
+.cfg-blurb { flex: 1 1 100%; margin: 0; color: var(--muted-2); font-size: 12px; }
+/* Collapsed means one line: the blurb is there once the group is open. */
+.cfg-group:not([open]) .cfg-blurb { display: none; }
+.cfg-key { width: 300px; }
+.cfg-key-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cfg-key-line .tag { font-size: 10px; padding: 0 5px; }
+.cfg-desc { color: var(--fg-dim); font-size: 11.5px; line-height: 1.35; margin-top: 3px; }
+/* A value that differs from its default is marked with a thin accent bar instead of
+   a "defaults · 2m ago" line on every row. */
+.cfg-group tr.nondefault td.cfg-key { box-shadow: inset 3px 0 0 var(--mauve); }
+/* free-text fields (prompts): one line per newline, readable at 12px mono */
+.cfg-text { font-family: var(--mono); line-height: 1.45; }
+.cfg-hint { color: var(--muted-2); font-size: 11px; line-height: 1.4; margin-top: 4px; }
+.cfg-act { width: 80px; text-align: right; }
+.cfg-act button { padding: 5px 10px; font-size: 11px; }
+/* The filter sets the hidden attribute; grid/block rules would otherwise win. */
+.cfg-group[hidden], .cfg-group tr[hidden] { display: none; }
+
+/* Searching: the group chrome goes away and the matching keys become one flat
+   list, regardless of which panels were open. */
+[data-config-groups].is-filtering .cfg-group {
+  margin: 0; border: 0; border-radius: 0; background: none;
+}
+[data-config-groups].is-filtering .cfg-group > summary { display: none; }
+[data-config-groups].is-filtering tbody tr:last-child td {
+  border-bottom: 1px solid var(--line-soft);
+}
+label { display: block; color: var(--muted); font-size: 10.5px; text-transform: uppercase;
+        letter-spacing: .07em; margin-bottom: 5px; }
+.field { margin-bottom: 12px; }
+.row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+.row > * { flex: 1; min-width: 170px; }
+.row > .shrink { flex: 0 0 auto; min-width: 0; }
+
+/* multi-select filters: real checkboxes, styled as chips, no JS needed */
+.filters { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: flex-end; }
+.fgroup { display: flex; flex-direction: column; gap: 6px; }
+.fgroup select { width: auto; min-width: 9rem; }
+.flabel { color: var(--muted-2); font-size: 10.5px; text-transform: uppercase;
+  letter-spacing: .07em; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; max-width: 54ch; }
+/* reset the global label rule: a chip is a label too */
+.chip { position: relative; display: inline-flex; margin: 0; color: inherit;
+  font-size: inherit; text-transform: none; letter-spacing: 0; }
+.chip input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0;
+  opacity: 0; cursor: pointer; }
+.chip span { display: inline-flex; align-items: center; height: 24px; padding: 0 9px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg-deep);
+  color: var(--muted); font: 11px var(--mono); white-space: nowrap; user-select: none; }
+.chip:hover span { color: var(--fg); border-color: #45475a; }
+.chip input:checked + span { color: var(--fg); border-color: var(--mauve);
+  background: color-mix(in srgb, var(--mauve) 16%, transparent); }
+.chip input:focus-visible + span { outline: 2px solid var(--blue); outline-offset: 1px; }
+.fhint { margin: 12px 0 0; color: var(--muted-2); font-size: 11.5px; }
+
+/* ---------------------------------------------------------------- queue boards */
+.addbar { display: flex; gap: 8px; margin-bottom: 18px; }
+.addbar input { flex: 1; }
+.addbar button { flex: 0 0 auto; height: 36px; width: 36px; }
+
+.board { margin-bottom: 22px; }
+.board-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.board-head h2 { display: flex; align-items: center; gap: 8px; }
+.board-head p { margin: 0; color: var(--muted-2); font-size: 12px; flex: 1 1 100%; }
+
+.qlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+
+/* Four children, always: the number (drag handle), main, findings, actions. */
+.qitem {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  column-gap: 14px;
+  /* left inset restored; the column gap carries the spacing to the repo name */
+  padding: 9px 12px 9px 16px;
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.qitem:hover { border-color: #45475a; }
+.qitem.dragging {
+  border-color: var(--mauve);
+  background: var(--panel-2);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, .5);
+  opacity: .95;
+}
+.qitem.deferred { border-style: dashed; }
+html.is-dragging { user-select: none; cursor: grabbing; }
+html.is-dragging .qitem.dragging { cursor: grabbing; }
+
+/* the number is the drag handle; the tooltip and the grab cursor are the cue */
+.qnum {
+  /* no box of its own: no margin, no padding, no min-width — the glyph is the box */
+  background: none; border: none; padding: 0; margin: 0;
+  display: inline-flex; align-items: center; justify-content: flex-start;
+  min-height: 26px;
+  font: 11.5px/1 var(--mono); color: var(--muted-2);
+  font-variant-numeric: tabular-nums;
+  cursor: grab; touch-action: none; text-align: left;
+}
+.qnum .num { line-height: 1.2; }
+.qnum:hover { color: var(--fg); border: none; background: none; }
+.qnum.is-static { cursor: default; color: var(--muted); }
+.qnum.is-running-now { color: var(--green); }
+.qitem.dragging .qnum { cursor: grabbing; color: var(--fg); }
+
+.qmain { min-width: 0; }
+.qname-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.qname { font-weight: 500; color: var(--fg); overflow-wrap: anywhere; }
+.qname:hover { color: var(--blue); }
+/* plain text, sized to sit next to the repo name — no chip, no box, no monospace */
+.commit {
+  font: 400 13px/1.4 var(--sans);
+  color: var(--muted);
+  white-space: nowrap;
+  letter-spacing: .01em;
+}
+.qmeta { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; margin-top: 3px;
+         color: var(--muted-2); font-size: 11.5px; }
+.qmeta > span:not(.tag) { color: var(--muted-2); }
+
+.qfind { display: flex; gap: 4px; align-items: center; }
+
+.qacts { display: flex; gap: 4px; align-items: center; }
+/* edge-of-board arrows are rendered outside a <form>, so size them here too */
+.qacts > button {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0;
+}
+
+.qempty {
+  padding: 22px 16px; text-align: center; color: var(--muted); font-size: 12.5px;
+  border: 1px dashed var(--line); border-radius: var(--radius);
+}
+
+.fold { border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 10px; background: var(--panel); }
+.fold > summary {
+  padding: 11px 15px; cursor: pointer; display: flex; align-items: center; gap: 9px;
+  font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted);
+  list-style: none;
+}
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::before {
+  content: ">\00a0"; color: var(--mauve); font-size: 11px;
+}
+.fold[open] > summary::before { content: "v\00a0"; }
+.fold > summary:hover { color: var(--fg-dim); }
+.fold .qlist { padding: 0 12px 12px; }
+.fold .qitem { background: var(--bg-deep); }
+
+/* ---------------------------------------------------------------- misc */
+.flash { padding: 9px 13px; border-radius: 7px; margin-bottom: 16px; font-size: 13px; border: 1px solid; }
+.flash.ok  { color: var(--green); background: color-mix(in srgb, var(--green) 12%, transparent);
+             border-color: color-mix(in srgb, var(--green) 38%, transparent); }
+.flash.err { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent);
+             border-color: color-mix(in srgb, var(--red) 38%, transparent); }
+
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+
+dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+dl.kv dt { color: var(--muted); font-size: 12px; }
+dl.kv dd { margin: 0; font: 12px var(--mono); overflow-wrap: anywhere; }
+
+pre {
+  background: var(--bg-deep); border: 1px solid var(--line-soft); border-radius: 7px;
+  padding: 10px; overflow: auto; font: 12px/1.5 var(--mono); margin: 0; max-height: 260px;
+  color: var(--fg-dim);
+}
+pre.snippet { max-height: 120px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.empty { padding: 26px 16px; text-align: center; color: var(--muted); font-size: 13px; }
+.bar { height: 5px; background: var(--line); border-radius: 999px; overflow: hidden; min-width: 60px; }
+.bar > i { display: block; height: 100%; background: var(--blue); }
+
+.ev { display: grid; grid-template-columns: 104px 1fr; gap: 10px; padding: 7px 0;
+      border-bottom: 1px solid var(--line-soft); font-size: 12px; }
+.ev:last-child { border-bottom: none; }
+.ev .t { color: var(--muted-2); font-family: var(--mono); font-size: 11px; }
+
+.actions { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+
+.minilist { list-style: none; margin: 0; padding: 0; }
+.minilist li {
+  display: flex; align-items: center; gap: 8px; padding: 7px 0;
+  border-bottom: 1px solid var(--line-soft); font-size: 13px;
+}
+.minilist li:last-child { border-bottom: none; }
+.minilist li a { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.minilist li > .muted { font-size: 11.5px; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- target detail */
+.target-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 12px 16px; flex-wrap: wrap; margin-bottom: 12px;
+}
+.target-title { min-width: 0; }
+.target-head h1 {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px;
+  margin: 0 0 4px; overflow-wrap: anywhere;
+}
+.target-head .ext { color: var(--muted-2); font-size: 12px; font-family: var(--mono); }
+.target-head .ext:hover { color: var(--blue); }
+.target-head .actions { flex: 0 0 auto; }
+
+.target-status {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  min-width: 0; margin-bottom: 22px;
+}
+.queue-pos { font: 12px var(--mono); color: var(--fg-dim); font-variant-numeric: tabular-nums; }
+.metaline { display: flex; flex-wrap: wrap; gap: 3px 0; color: var(--muted); font-size: 12.5px; }
+.metaline > span:not(:last-child)::after { content: "·"; margin: 0 8px; color: var(--muted-2); }
+
+/* Logs timeline: one row per thing that ran */
+.tag.k-scan  { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 38%, transparent);
+               background: color-mix(in srgb, var(--blue) 12%, transparent); }
+.tag.k-llm   { color: var(--mauve); border-color: color-mix(in srgb, var(--mauve) 38%, transparent);
+               background: color-mix(in srgb, var(--mauve) 12%, transparent); }
+.tag.k-shell { color: var(--teal); border-color: color-mix(in srgb, var(--teal) 38%, transparent);
+               background: color-mix(in srgb, var(--teal) 12%, transparent); }
+td.bad { color: var(--red); }
+/* a target can log hundreds of LLM calls; keep the page navigable */
+.panel > .body.logs { max-height: 520px; overflow-y: auto; }
+
+/* ---------------------------------------------------------------- mobile */
+@media (max-width: 860px) {
+  .grid2 { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 720px) {
+  main { padding: 14px; }
+  h1 { font-size: 17px; }
+
+  .topbar { height: auto; padding: 8px 12px; gap: 8px 12px; flex-wrap: wrap; }
+  .topbar nav {
+    order: 3; width: 100%; overflow-x: auto; flex-wrap: nowrap;
+    padding-bottom: 2px; scrollbar-width: none;
+  }
+  .topbar nav::-webkit-scrollbar { display: none; }
+  .topbar nav a { white-space: nowrap; padding: 5px 9px; }
+  .global-switch button { padding: 5px 8px; }
+
+  .cards { grid-template-columns: repeat(2, 1fr); gap: 9px; }
+  .card { padding: 11px 12px; }
+  .card .v { font-size: 18px; }
+
+  /* Three columns here; the actions wrap onto their own full-width row. */
+  .qitem {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    padding: 9px 10px 9px 13px; column-gap: 12px;
+  }
+  .qacts {
+    grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap;
+    border-top: 1px dashed var(--line-soft); padding-top: 7px; margin-top: 3px;
+  }
+  .qnum { min-height: 30px; }
+  .qacts button, .act button, .icon { width: 34px; height: 34px; }
+
+  th, td { padding: 8px 10px; }
+  .hide-sm { display: none; }
+
+  /* Config: keep the three columns — stacking doubled the row height. The key
+     column narrows so the value still gets a usable width. */
+  .cfg-group td.cfg-key { width: 46%; }
+  .cfg-group td.cfg-act { width: 62px; }
+}
+
+@media (max-width: 420px) {
+  .cards { grid-template-columns: 1fr 1fr; }
+  .brand .ver { display: none; }
+}

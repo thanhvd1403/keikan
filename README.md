@@ -1,0 +1,164 @@
+# keikan
+
+Autonomous public-repo security scanner: recon → queue → static analysis → LLM triage → report.
+Built for a small always-on box (0.5–2 vCPU, 500 MB RAM) with SQLite as the only state store.
+
+- Design and schema rationale: [DESIGN.md](DESIGN.md)
+- Status: **worker pipeline complete** — recon agent, queue, ast-grep/gitleaks, sandboxed
+  triage agent, token accounting, notifications. `osv-scanner` is the one open scanner.
+
+## Quickstart (dev machine)
+
+```bash
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt     # includes the ast-grep binary
+
+python -m keikan init                 # migrate + write default config
+python -m keikan seed-demo --reset    # optional: sample targets, jobs, findings
+python -m keikan web                  # http://127.0.0.1:8765
+python -m keikan doctor               # what is missing, and what it costs you
+```
+
+Windows: `.venv\Scripts\python.exe` instead of `.venv/bin/python`.
+
+State lives in `var/keikan.db` (override with `--db` or `$KEIKAN_DB`).
+
+To run the worker on a dev machine, the sandbox backend has to be the unisolated one —
+never do this on the VM:
+
+```bash
+# edit sandbox.backend / sandbox.allow_local on the /config page (or set them here):
+python -c "from keikan import db, config; c=db.connect(); \
+config.set_value(c,'sandbox.backend','local'); config.set_value(c,'sandbox.allow_local',True)"
+python -m keikan worker --once
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `keikan init` | migrate, fill missing config keys |
+| `keikan web` | dashboard + scheduler (`pump`) |
+| `keikan worker` | fetch → scan → triage → report, one job at a time |
+| `keikan worker --once` | one iteration (tests, debugging) |
+| `keikan recon` | force one recon agent pass |
+| `keikan scan <id>` | scan one target now, bypassing queue order |
+| `keikan doctor` | worker, LLM, scanners, sandbox, disk |
+| `keikan seed-demo` | disposable demo data |
+
+## How a scan runs
+
+```
+pump (web, 5 s)                worker
+  claim head ──────────────►   adopt (same lease, new owner)
+                                 fetch    ls-remote sha → tarball → safe extract → cache
+                                 scan     ast-grep (+ gitleaks) → findings, all pending
+                                 triage   one agent session: read/grep/bash → save_finding
+                                 report   done, notify, clean sandbox
+```
+
+The worker checks pause/preemption **between stages**, so a job that loses the slot goes back
+to `queued` with its hold intact and restarts at the next stage boundary. Three failed
+attempts mark the job `failed` and move the target to **Deferred** — the queue never lists
+something that will not run again.
+
+## Deploy on the VM
+
+Tested on Ubuntu 24.04 LTS (Python 3.12). Debian 12 ships Python 3.11, which is too old
+for `requires-python >=3.12` — install 3.12 first or use a newer base image.
+
+```bash
+sudo apt update
+sudo apt install -y python3 python3-venv git bubblewrap debootstrap jq
+sudo useradd --system --home /opt/keikan --shell /usr/sbin/nologin keikan
+sudo git clone https://github.com/thanhvd1403/keikan /opt/keikan
+sudo chown -R keikan:keikan /opt/keikan
+sudo install -d -o keikan -g keikan /var/lib/keikan
+
+sudo -u keikan python3 -m venv /opt/keikan/.venv
+sudo -u keikan /opt/keikan/.venv/bin/pip install -r /opt/keikan/requirements.txt
+sudo -u keikan env KEIKAN_DB=/var/lib/keikan/state.db \
+  /opt/keikan/.venv/bin/python -m keikan init
+
+sudo ops/mkrootfs.sh                      # one-time: the sandbox base tree (~350 MB)
+                                          # (cd /opt/keikan first; needs root)
+
+sudo install -d -m 700 /etc/keikan
+sudo tee /etc/keikan/env >/dev/null <<'EOF'
+OPENCODE_API_KEY=sk-...
+# KEIKAN_GITHUB_TOKEN=ghp_...        optional, raises the search rate limit
+# KEIKAN_TELEGRAM_TOKEN=...          optional, phone notifications
+EOF
+sudo chmod 600 /etc/keikan/env
+
+sudo cp ops/keikan-web.service ops/keikan-worker.service /etc/systemd/system/
+sudo systemctl enable --now keikan-web keikan-worker
+sudo -u keikan /opt/keikan/.venv/bin/python -m keikan doctor
+```
+
+Add a 2 GB swapfile first. Without it the box will OOM-kill the dashboard the moment a
+scanner misbehaves, and you will not be able to SSH in to find out why.
+
+```bash
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
+sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+```
+
+Reach it over Tailscale; the service binds loopback only on purpose.
+
+### Memory
+
+`keikan-worker.service` is capped at `MemoryMax=300M`, which covers the worker **and**
+every child it spawns (bwrap, ast-grep, the agent shell). If a `systemd-run --scope`
+probe succeeds, the sandbox gets its own cap instead. Either way the worker refuses to
+start a scan when `MemAvailable` drops below 220 MB.
+
+## Editing on the VM
+
+```bash
+sudo -u keikan git -C /opt/keikan pull
+sudo systemctl restart keikan-web keikan-worker   # ~1 second, no build step
+sudo journalctl -u keikan-worker -f
+```
+
+The web unit runs `python -m keikan init` in `ExecStartPre`, so `git pull && restart` also
+applies any pending migrations. Migrations are additive and tracked in `schema_meta`.
+
+## What the dashboard does
+
+| Page | State |
+|---|---|
+| Overview | counts, both lanes, runtime strip (worker / LLM / ast-grep / sandbox / disk), event feed |
+| Queue | two boards, drag or arrow reorder, icon actions, deferred and removed collapsed below |
+| Target | jobs, findings, recon signals, one timeline of scan + LLM + shell activity |
+| Findings | filter by triage / severity / capability |
+| Finding | severity, verdict, the agent's write-up, evidence citations, snippet, verdict history |
+| Tokens | per-day and per-job spend against the daily ceiling |
+| Config | edit any key as JSON, validated before it is stored |
+| Extensions | register skills / tools / MCP servers, enable or disable |
+
+Queue semantics: the **Prioritized Queue** owns the single scan slot, and the running item
+is always its top row (`▶`). **Play** moves a target to the top and preempts; **pause** hands
+the slot to the next item, leaving the paused one at `#1`; **pin** appends to the bottom of
+the prioritized lane without starting anything; **archive** keeps a target as a candidate
+without scheduling it. Global pause is the only state with nothing running.
+
+## Not implemented yet
+
+- `osv-scanner` (dependency CVEs) — the pipeline records a skipped scanner, so it is one
+  branch in `worker/scanners.py`.
+- Skills/tools content: the `extensions` table and UI exist, but skill markdown is not yet
+  injected into agent prompts and MCP servers are not launched from that table.
+- Backups, log rotation, metrics. See DESIGN.md §13.
+
+## License
+
+AGPL-3.0-only — see [LICENSE](LICENSE).
+
+keikan runs as a network service, so the AGPL's §13 clause is the point: if you modify it
+and let other people use it over a network, they are entitled to your modified source.
+
+The bundled ast-grep rules under `keikan/rules/` are original to this project and carry the
+same licence. Third-party components keep their own: ast-grep (MIT), Starlette (BSD-3),
+uvicorn (BSD-3), Jinja2 (BSD-3), httpx (BSD-3), SQLite (public domain).

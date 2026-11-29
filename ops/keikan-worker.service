@@ -1,0 +1,61 @@
+[Unit]
+Description=keikan scan worker (fetch → ast-grep → triage)
+Documentation=file:/opt/keikan/DESIGN.md
+After=network-online.target keikan-web.service
+Wants=network-online.target
+# The worker is useless without the dashboard's scheduler, but not fatal: it pumps
+# the queue itself if the web process is down.
+After=keikan-web.service
+
+[Service]
+Type=simple
+User=keikan
+Group=keikan
+WorkingDirectory=/opt/keikan
+
+Environment=KEIKAN_DB=/var/lib/keikan/state.db
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# Keys live in a root-owned 0600 file, not in the unit and not in the DB.
+#   OPENCODE_API_KEY=...
+#   KEIKAN_GITHUB_TOKEN=...      (optional)
+#   KEIKAN_TELEGRAM_TOKEN=...    (optional)
+EnvironmentFile=-/etc/keikan/env
+
+ExecStart=/opt/keikan/.venv/bin/python -m keikan worker
+Restart=always
+RestartSec=10s
+TimeoutStopSec=30s
+
+# The worker's cgroup covers the worker *and* every process it spawns, including
+# bwrap and ast-grep. 300M is the whole scan budget: when `systemd-run` scopes are
+# unavailable (the common case without lingering), this is the only cap that matters.
+MemoryHigh=260M
+MemoryMax=300M
+TasksMax=256
+# A scan that runs for hours is wedged, not slow. systemd restarts the worker and the
+# lease recovery in pump() requeues the job.
+RuntimeMax=6h
+
+# bwrap needs user namespaces, so RestrictNamespaces is deliberately absent.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+UMask=0077
+
+StateDirectory=keikan
+# repo cache, per-job sandboxes, scan reports, worker.lock
+ReadWritePaths=/var/lib/keikan
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=keikan-worker
+
+[Install]
+WantedBy=multi-user.target

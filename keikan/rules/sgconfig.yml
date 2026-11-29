@@ -1,0 +1,13 @@
+# The bundled stage-0 rule pack.
+#
+# Every rule is `severity: warning` at the ast-grep level so the CLI exits 0 whether
+# or not it matched. Our own severity, capability and CWE live in `metadata`, which
+# the scanner maps onto the findings table. That keeps signal grading in one place
+# instead of splitting it between the linter and the database.
+#
+# Rules are deliberately *candidates*, not conclusions: they find sinks, and the
+# triage agent decides whether the sink is reachable with attacker-controlled data.
+# A rule that is wrong in the "noisy" direction costs tokens; a rule that is wrong in
+# the "silent" direction costs a finding.
+ruleDirs:
+  - rules

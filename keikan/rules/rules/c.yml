@@ -1,0 +1,42 @@
+id: c-gets
+language: C
+severity: warning
+message: gets() cannot bound its write
+metadata: {severity: critical, capability: memory-safety, cwe: CWE-242}
+rule:
+  pattern: gets($BUF)
+---
+id: c-strcpy
+language: C
+severity: warning
+message: strcpy does not bound the destination
+metadata: {severity: high, capability: memory-safety, cwe: CWE-120}
+rule:
+  any:
+    - pattern: strcpy($DST, $SRC)
+    - pattern: strcat($DST, $SRC)
+    - pattern: sprintf($DST, $$$ARGS)
+---
+id: c-system
+language: C
+severity: warning
+message: system() runs a shell command
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  pattern: system($CMD)
+---
+id: c-mktemp
+language: C
+severity: warning
+message: mktemp is racy; use mkstemp
+metadata: {severity: low, capability: race, cwe: CWE-377}
+rule:
+  pattern: mktemp($TEMPLATE)
+---
+id: c-format-string
+language: C
+severity: warning
+message: Non-literal format string
+metadata: {severity: medium, capability: format-string, cwe: CWE-134}
+rule:
+  pattern: printf($FMT)

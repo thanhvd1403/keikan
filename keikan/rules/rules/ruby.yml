@@ -1,0 +1,46 @@
+id: rb-eval
+language: Ruby
+severity: warning
+message: eval() executes its argument as Ruby
+metadata: {severity: critical, capability: rce, cwe: CWE-95}
+rule:
+  any:
+    - pattern: eval($CODE)
+    - pattern: instance_eval($CODE)
+    - pattern: class_eval($CODE)
+---
+id: rb-system
+language: Ruby
+severity: warning
+message: Shell command execution
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  any:
+    - pattern: system($CMD)
+    - pattern: exec($CMD)
+    - pattern: IO.popen($CMD)
+    - pattern: "%x($CMD)"
+---
+id: rb-marshal-load
+language: Ruby
+severity: warning
+message: Marshal.load on untrusted data
+metadata: {severity: high, capability: deserialization, cwe: CWE-502}
+rule:
+  pattern: Marshal.load($DATA)
+---
+id: rb-yaml-load
+language: Ruby
+severity: warning
+message: YAML.load can instantiate arbitrary objects
+metadata: {severity: medium, capability: deserialization, cwe: CWE-502}
+rule:
+  pattern: YAML.load($DATA)
+---
+id: rb-constantize
+language: Ruby
+severity: warning
+message: constantize on request data allows class injection
+metadata: {severity: medium, capability: rce, cwe: CWE-470}
+rule:
+  pattern: $X.constantize

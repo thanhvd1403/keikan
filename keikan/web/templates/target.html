@@ -1,0 +1,201 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}keikan — {{ target.owner }}/{{ target.repo }}{% endblock %}
+
+{% macro action(op, icon_name, label, cls="") -%}
+<form class="act" method="post" action="/queue/action">
+  <input type="hidden" name="id" value="{{ target.id }}">
+  <input type="hidden" name="op" value="{{ op }}">
+  <input type="hidden" name="next" value="/targets/{{ target.id }}">
+  <button class="{{ cls }}" title="{{ label }}" aria-label="{{ label }}">{{ icon(icon_name) }}</button>
+</form>
+{%- endmacro %}
+
+{% block body %}
+
+<p class="sub"><a href="/queue">← queue</a></p>
+
+<header class="target-head">
+  <div class="target-title">
+    <h1>
+      <span>{{ target.owner }}/{{ target.repo }}</span>
+      {% if target.run_branch and target.run_committed_at %}
+        <span class="commit" title="Branch and commit date of the run in progress">{{ target.run_branch }}/{{ target.run_committed_at|ts('%Y-%m-%d') }}</span>
+      {% endif %}
+    </h1>
+    <a class="ext" href="{{ target.url }}" target="_blank" rel="noreferrer noopener">
+      {{ target.host }}/{{ target.owner }}/{{ target.repo }} {{ icon('external', 11) }}
+    </a>
+  </div>
+
+  <div class="actions">
+    {% if target.job_state in ('claimed','fetching','scanning','triaging','reporting') and not target.job_hold_at %}
+      {{ action('pause', 'pause', 'Pause — hold this scan', 'is-running') }}
+    {% else %}
+      {{ action('play', 'play', 'Start — move to the top of the Prioritized Queue and run now', 'is-play') }}
+    {% endif %}
+
+    {% if target.deferred_at %}
+      {{ action('undefer', 'restore', 'Un-defer — return to its queue position') }}
+      {{ action('remove', 'trash', 'Delete — only deferred targets can be deleted', 'danger') }}
+    {% else %}
+      {{ action('defer', 'archive', 'Defer — archive from the queue, keeps it as a candidate') }}
+    {% endif %}
+  </div>
+</header>
+
+{# status only. "queued" is an internal scheduling detail: the pump refills the slot
+   within seconds, so what matters is running / paused / nothing yet. #}
+<div class="target-status">
+  {% if queue_number %}
+    <span class="queue-pos" title="Position in the queue">#{{ queue_number }}</span>
+  {% endif %}
+  {% if target.state == 'ignored' %}
+    <span class="badge ignored">removed</span>
+  {% elif target.deferred_at %}
+    <span class="badge medium">deferred</span>
+  {% elif target.job_hold_at %}
+    <span class="badge medium">paused</span>
+  {% elif target.job_state in ('claimed','fetching','scanning','triaging','reporting') %}
+    <span class="badge active">running</span>
+  {% elif target.last_scan_at %}
+    <span class="badge">idle</span>
+  {% else %}
+    <span class="badge">never scanned</span>
+  {% endif %}
+
+  <span class="metaline">
+    <span>{{ 'prioritized' if target.lane == 'user' else 'agent queue' }}</span>
+    {% if target.language %}<span>{{ target.language }}</span>{% endif %}
+    {% if target.stars %}<span>{{ target.stars|num }} stars</span>{% endif %}
+    {% if target.license_spdx %}<span>{{ target.license_spdx }}</span>{% endif %}
+    {% if target.size_kb %}<span>{{ target.size_kb|kb }}</span>{% endif %}
+    {% if target.pushed_at %}<span>pushed {{ target.pushed_at|ago }}</span>{% endif %}
+    <span>added {{ target.first_seen|ago }}</span>
+  </span>
+</div>
+
+<section class="panel">
+  <header>
+    <h2>Jobs</h2>
+    <span class="muted mono">{{ jobs|length }} run{{ '' if jobs|length == 1 else 's' }}</span>
+  </header>
+  <div class="body flush">
+    {% if jobs %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th class="num">#</th><th>state</th><th>commit</th><th class="hide-sm">branch</th><th class="num">findings</th><th class="num hide-sm">tokens</th><th class="hide-sm">started</th></tr>
+        </thead>
+        <tbody>
+        {% for j in jobs %}
+          <tr>
+            <td class="num">{{ j.id }}</td>
+            <td><span class="badge {{ j.state }}">{{ j.state }}</span></td>
+            <td class="mono">{{ (j.commit_sha or 'unresolved')[:10] }}</td>
+            <td class="mono hide-sm">{{ j.branch or '—' }}</td>
+            <td class="num">
+              {% if j.reachable %}<span class="badge reachable">{{ j.reachable }}</span>{% endif %}
+              {{ j.findings or 0 }}
+            </td>
+            <td class="num hide-sm">
+              {% if j.token_budget %}{{ j.tokens_used|num }} / {{ j.token_budget|num }}
+              {% else %}{{ j.tokens_used|num }}{% endif %}
+            </td>
+            <td class="muted mono hide-sm">{{ j.started_at|ago }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p class="empty">No jobs yet. Start one from the controls above.</p>
+    {% endif %}
+  </div>
+</section>
+
+<section class="panel">
+  <header>
+    <h2>Findings</h2>
+    {% if findings %}<span class="muted mono">{{ findings|length }} shown · reachable first</span>{% endif %}
+  </header>
+  <div class="body flush">
+    {% if findings %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>severity</th><th>triage</th><th>rule</th><th>location</th><th class="hide-sm">capability</th><th class="hide-sm">tool</th></tr>
+        </thead>
+        <tbody>
+        {% for f in findings %}
+          <tr>
+            <td><span class="badge {{ f.severity }}">{{ f.severity }}</span></td>
+            <td><span class="badge {{ f.triage_state }}">{{ f.triage_state }}</span></td>
+            <td><a class="mono" href="/findings/{{ f.id }}">{{ f.rule_id }}</a></td>
+            <td class="mono">
+              <a href="/findings/{{ f.id }}">{{ f.path }}{% if f.line %}:{{ f.line }}{% endif %}</a>
+              {% if f.message %}<div class="muted">{{ f.message[:110] }}</div>{% endif %}
+            </td>
+            <td class="mono hide-sm">{{ f.capability or '—' }}</td>
+            <td class="mono muted hide-sm">{{ f.tool }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p class="empty">No findings for this target yet.</p>
+    {% endif %}
+  </div>
+</section>
+
+<section class="panel">
+  <header><h2>Recon signals</h2></header>
+  <div class="body">
+    <dl class="kv">
+      <dt>advisory</dt>
+      <dd>{{ 'yes' if target.has_advisory else 'no' }}{% if target.advisory_ids %} — {{ target.advisory_ids|pretty }}{% endif %}</dd>
+      <dt>bounty</dt>
+      <dd>{{ target.bounty_source or '—' }}{% if target.bounty_max_usd %} · up to ${{ target.bounty_max_usd|num }}{% endif %}</dd>
+      <dt>default branch</dt>
+      <dd>{{ target.default_branch or '—' }}</dd>
+      <dt>last scan</dt>
+      <dd>{{ target.last_scan_at|ts if target.last_scan_at else '—' }}</dd>
+    </dl>
+  </div>
+</section>
+
+{# one timeline: scanner subprocesses, LLM calls, and agent tool/shell use #}
+<section class="panel">
+  <header>
+    <h2>Logs</h2>
+    <span class="muted mono">{{ logs|length }} entr{{ 'y' if logs|length == 1 else 'ies' }} · newest first</span>
+  </header>
+  <div class="body flush logs">
+    {% if logs %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>when</th><th>kind</th><th>what</th><th>detail</th><th class="num">took</th><th class="num">result</th></tr>
+        </thead>
+        <tbody>
+        {% for l in logs %}
+          <tr>
+            <td class="muted mono">{{ l.at|ago }}</td>
+            <td><span class="tag k-{{ l.kind }}">{{ l.kind }}</span></td>
+            <td class="mono">{{ l.name }}</td>
+            <td class="muted mono">{{ l.detail }}</td>
+            <td class="num">{{ (l.duration_ms / 1000)|round(1) if l.duration_ms else '—' }}s</td>
+            <td class="num mono {{ 'bad' if l.bad }}">{{ l.result }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p class="empty">Nothing has run for this target yet.</p>
+    {% endif %}
+  </div>
+</section>
+
+{% endblock %}

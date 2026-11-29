@@ -1,0 +1,98 @@
+id: js-eval
+language: JavaScript
+severity: warning
+message: eval() executes its argument as JavaScript
+metadata: {severity: critical, capability: rce, cwe: CWE-95}
+rule:
+  pattern: eval($X)
+---
+id: js-new-function
+language: JavaScript
+severity: warning
+message: new Function compiles a string into code
+metadata: {severity: high, capability: rce, cwe: CWE-95}
+rule:
+  pattern: new Function($$$ARGS)
+---
+id: js-child-process-exec
+language: JavaScript
+severity: warning
+message: child_process.exec runs a shell command
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  any:
+    - pattern: child_process.exec($CMD)
+    - pattern: child_process.execSync($CMD)
+    - pattern: require('child_process').exec($CMD)
+---
+id: js-spawn-shell
+language: JavaScript
+severity: warning
+message: spawn with shell:true goes through /bin/sh
+metadata: {severity: high, capability: command-injection, cwe: CWE-78}
+rule:
+  all:
+    - pattern: $CP.spawn($$$ARGS)
+    - has:
+        kind: pair
+        regex: "shell\\s*:\\s*true"
+        stopBy: end
+---
+id: js-innerhtml
+language: JavaScript
+severity: warning
+message: Assigning to innerHTML interprets the value as HTML
+metadata: {severity: medium, capability: xss, cwe: CWE-79}
+rule:
+  pattern: $EL.innerHTML = $VALUE
+---
+id: js-insertadjacenthtml
+language: JavaScript
+severity: warning
+message: insertAdjacentHTML interprets the value as HTML
+metadata: {severity: medium, capability: xss, cwe: CWE-79}
+rule:
+  pattern: $EL.insertAdjacentHTML($POS, $VALUE)
+---
+id: js-tls-verify-off
+language: JavaScript
+severity: warning
+message: TLS certificate verification disabled
+metadata: {severity: medium, capability: tls, cwe: CWE-295}
+rule:
+  kind: pair
+  regex: "rejectUnauthorized\\s*:\\s*false"
+---
+id: js-sql-concat
+language: JavaScript
+severity: warning
+message: SQL built by concatenation
+metadata: {severity: medium, capability: sqli, cwe: CWE-89}
+rule:
+  pattern: $DB.query($A + $B)
+---
+id: js-md5
+language: JavaScript
+severity: warning
+message: MD5 is not collision resistant
+metadata: {severity: low, capability: weak-crypto, cwe: CWE-328}
+rule:
+  any:
+    - pattern: crypto.createHash('md5')
+    - pattern: crypto.createHash("md5")
+---
+id: js-math-random-token
+language: JavaScript
+severity: warning
+message: Math.random is not a cryptographic source
+metadata: {severity: medium, capability: weak-random, cwe: CWE-338}
+rule:
+  pattern: Math.random()
+---
+id: js-location-from-param
+language: JavaScript
+severity: warning
+message: Redirect target taken from a request parameter
+metadata: {severity: medium, capability: open-redirect, cwe: CWE-601}
+rule:
+  pattern: res.redirect($REQ.query.$NAME)
