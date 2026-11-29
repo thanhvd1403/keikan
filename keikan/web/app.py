@@ -354,8 +354,8 @@ async def update_request(request: Request) -> RedirectResponse:
         # `git fetch` is blocking; the async handler must not stall the event loop.
         msg = await asyncio.to_thread(work)
     except Exception as exc:  # noqa: BLE001 - a failed check is a message, not a 500
-        return back(request, form, "/", err=str(exc)[:300])
-    return back(request, form, "/", msg=msg)
+        return back(request, form, _back_path(request), err=str(exc)[:300])
+    return back(request, form, _back_path(request), msg=msg)
 
 
 async def update_cancel(request: Request) -> RedirectResponse:
@@ -364,8 +364,8 @@ async def update_cancel(request: Request) -> RedirectResponse:
         with conn_ctx() as conn:
             msg = update.cancel(conn, "web")
     except Exception as exc:  # noqa: BLE001
-        return back(request, form, "/", err=str(exc)[:300])
-    return back(request, form, "/", msg=msg)
+        return back(request, form, _back_path(request), err=str(exc)[:300])
+    return back(request, form, _back_path(request), msg=msg)
 
 
 # ---------------------------------------------------------------- idle fill
