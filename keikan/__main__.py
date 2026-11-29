@@ -139,6 +139,30 @@ def cmd_seed_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update(args: argparse.Namespace) -> int:
+    from . import update
+
+    _prepare(args.db)
+    conn = db.connect(args.db)
+    try:
+        if args.apply:
+            try:
+                result = update.apply(conn, force=args.force)
+            except Exception as exc:  # noqa: BLE001 - the caller wants a message, not a trace
+                print(f"update failed: {exc}", file=sys.stderr)
+                return 1
+            print("updated", result["from"], "->", result["to"],
+                  f"({result['files']} file(s), {result['requeued']} job(s) requeued)")
+            print("restart keikan-web and keikan-worker to load the new code")
+            return 0
+        info = update.check(conn, force=True)
+    finally:
+        conn.close()
+    for key in ("local_sha", "remote_sha", "behind", "phase", "error", "checked_at"):
+        print(f"{key:11} {info.get(key)}")
+    return 1 if info.get("error") else 0
+
+
 def cmd_health(args: argparse.Namespace) -> int:
     conn = db.connect(args.db)
     try:
@@ -184,6 +208,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = sub.add_parser("doctor", help="check the worker's dependencies and limits")
     doctor.set_defaults(func=cmd_doctor)
+
+    upd = sub.add_parser("update", help="check for a newer commit, or apply one")
+    upd.add_argument("--apply", action="store_true",
+                     help="pull, reinstall dependencies and migrate (services must be stopped)")
+    upd.add_argument("--force", action="store_true",
+                     help="apply even when no update was requested")
+    upd.set_defaults(func=cmd_update)
 
     health = sub.add_parser("health", help="print database health as key/value pairs")
     health.set_defaults(func=cmd_health)

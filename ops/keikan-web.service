@@ -41,9 +41,11 @@ LockPersonality=yes
 SystemCallArchitectures=native
 UMask=0077
 
-# Only the state directory is writable. The code tree is read-only to the service.
+# Only the state directory is writable. The code tree is read-only to the service —
+# except .git, where the hourly update check must write FETCH_HEAD and fetched objects.
 StateDirectory=keikan
 ReadWritePaths=/var/lib/keikan
+ReadWritePaths=/opt/keikan/.git
 
 StandardOutput=journal
 StandardError=journal

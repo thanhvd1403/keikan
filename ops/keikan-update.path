@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch for a keikan self-update request
+Documentation=file:/opt/keikan/DESIGN.md
+
+[Path]
+# Written by the dashboard (or `update.auto_apply`). The request is only a trigger:
+# the update service always pulls the configured branch from the configured remote.
+PathExists=/var/lib/keikan/update.request
+Unit=keikan-update.service
+
+[Install]
+WantedBy=paths.target

@@ -84,7 +84,7 @@ def _error(message: str) -> str:
 class AgentResult:
     summary: str = ""
     steps: int = 0
-    stopped: str = "done"      # done | max_steps | timeout | budget | error | no_finish
+    stopped: str = "done"      # done | max_steps | timeout | budget | error | no_finish | cancelled
     error: str = ""
     finished: bool = False
     tool_calls: int = 0
@@ -99,6 +99,7 @@ class ChatLike(Protocol):
 def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
         max_steps: int = 18, max_seconds: int = 600,
         finish_tool: str | None = "finish", on_step: Callable[[int, str], None] | None = None,
+        should_stop: Callable[[], str | None] | None = None,
         ) -> AgentResult:
     from ..llm import BudgetStop, LLMError
 
@@ -114,6 +115,15 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
         if time.monotonic() - started > max_seconds:
             result.stopped = "timeout"
             break
+        if should_stop is not None:
+            try:
+                reason = should_stop()
+            except Exception:  # noqa: BLE001 - a broken predicate must not wedge the loop
+                reason = None
+            if reason:
+                result.stopped = "cancelled"
+                result.error = str(reason)
+                break
         result.steps = step
         try:
             reply = llm.chat(messages, schemas)

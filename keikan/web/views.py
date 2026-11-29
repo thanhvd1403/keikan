@@ -21,7 +21,7 @@ import urllib.parse
 from typing import Any, Iterable
 
 from .. import config as cfg
-from .. import config_docs, db, status
+from .. import config_docs, db, status, update
 
 REPO_RE = re.compile(
     r"^(?:(?P<host>[a-z0-9.-]+\.[a-z]{2,})[/:])?(?P<owner>[^/\s]+)/(?P<repo>[^/\s]+)$", re.I
@@ -932,6 +932,10 @@ def pump(conn: sqlite3.Connection, owner: str | None = None) -> int | None:
     owner = owner or PUMP_OWNER
     if bool(cfg.get(conn, "queue.global_paused", False)):
         return None
+    # A requested or running self-update owns the pipeline: the files under the worker
+    # are about to move, so nothing new may start until the update unit has finished.
+    if update.maintenance(conn):
+        return None
 
     # keep our own claim alive so it does not look abandoned
     conn.execute(
@@ -1041,6 +1045,15 @@ def set_global_paused(conn: sqlite3.Connection, paused: bool, actor: str = "user
     # The switch can be released while the LLM is still stopped; do not claim it started.
     block = status.scan_block(conn)
     return f"waiting — {block}" if block else "running"
+
+
+def set_recon_enabled(conn: sqlite3.Connection, enabled: bool, actor: str = "user") -> str:
+    """Recon-only switch. Deliberately separate from the global pause: discovery can be
+    noisy or expensive while the queue is still worth draining."""
+    cfg.set_value(conn, "recon.enabled", bool(enabled), actor)
+    with db.tx(conn):
+        log_event(conn, "recon.toggle", actor, {"enabled": bool(enabled)})
+    return "recon running" if enabled else "recon stopped — scans are unaffected"
 
 
 def play_target(conn: sqlite3.Connection, target_id: int, actor: str = "user") -> str:

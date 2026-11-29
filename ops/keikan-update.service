@@ -1,0 +1,26 @@
+[Unit]
+Description=keikan self-update (stop, pull, migrate, start)
+Documentation=file:/opt/keikan/DESIGN.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/keikan
+
+Environment=KEIKAN_DB=/var/lib/keikan/state.db
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+# One shell, so the restart happens whatever the update does. `update --apply` exits
+# non-zero on a refused update (dirty tree, network down); that status is preserved,
+# and the dashboard shows the reason after keikan is back on the previous commit.
+#
+# The pull runs as the owner of the checkout, never as root: root-owned .git objects
+# would break the next pull, and root-owned WAL files would lock the dashboard out.
+ExecStart=/bin/sh -c 'systemctl stop keikan-worker keikan-web || true; runuser -u keikan -- env KEIKAN_DB=/var/lib/keikan/state.db PYTHONDONTWRITEBYTECODE=1 /opt/keikan/.venv/bin/python -m keikan update --apply; rc=$?; systemctl start keikan-web keikan-worker || true; exit $rc'
+
+TimeoutStartSec=20min
+
+[Install]
+WantedBy=multi-user.target

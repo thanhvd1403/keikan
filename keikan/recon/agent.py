@@ -104,9 +104,13 @@ def run(conn: sqlite3.Connection, worker: str | None = None) -> dict:
             max_steps=int(conf.get("recon.max_steps") or 14),
             max_seconds=int(conf.get("agent.max_seconds") or 600),
             finish_tool="finish",
+            # The operator's recon switch is live: flipping it stops the pass at the
+            # next step boundary, without waiting for the interval to come round.
+            should_stop=lambda: (None if bool(cfg.get(conn, "recon.enabled", True))
+                                 else "recon stopped by the operator"),
         )
         _finish(conn, run_id, started, state, summary=result.summary,
-                error=result.error if result.stopped == "error" else "")
+                error=result.error if result.stopped in ("error", "cancelled") else "")
         if state["added"]:
             notify.recon_added(conn, state["added"], result.summary)
             views.log_event(conn, "recon.added", "agent",

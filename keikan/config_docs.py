@@ -21,6 +21,9 @@ GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("worker", "Worker",
      "The process that adopts a claimed job, renews its lease and writes results.",
      ("worker",)),
+    ("updates", "Updates",
+     "How keikan notices a newer commit on main and replaces itself with it.",
+     ("update",)),
     ("recon", "Recon",
      "The periodic discovery pass that finds repositories and adds them to the queue.",
      ("recon",)),
@@ -63,6 +66,13 @@ KEYS: dict[str, str] = {
     "worker.lease_minutes": "How long a claim on a job lasts before another worker may take over.",
     "worker.heartbeat_seconds": "How often the running worker renews its lease.",
     "worker.job_dir": "Per-job scratch and sandbox copy; relative paths sit beside the database.",
+
+    # updates
+    "update.enabled": "Fetch the remote branch periodically and offer newer commits.",
+    "update.interval_minutes": "How often to look for a newer commit on the branch.",
+    "update.branch": "Branch to follow; updates must fast-forward, never merge.",
+    "update.remote": "Git remote to fetch from, normally origin.",
+    "update.auto_apply": "Apply a detected update without asking; off waits for the button.",
 
     # llm
     "llm.base_url": "OpenAI-compatible endpoint; OpenCode Go is the default gateway.",

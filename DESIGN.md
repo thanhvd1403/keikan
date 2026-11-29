@@ -835,6 +835,8 @@ VM.
 | Sandbox | bwrap user namespace + per-job rootfs copy | no Docker; `apt`/`npm` work because the job owns a throwaway root; deleted on finish and swept at boot |
 | Recon | agent pass every 4 h, GitHub + Exa MCP, capped additions | the queue stays full without a polling loop, and growth is bounded so it can still drain |
 | Failure handling | retries with backoff, then `failed` + target → Deferred | the queue only contains things that will run; history stays on the target page |
+| Self-update | request file + root `path` unit; pull as the checkout owner | the web process never holds sudo; the request cannot name a commit — apply re-resolves the branch, refuses a dirty tree, and the unit restarts keikan even when the pull fails |
+| Recon switch | `recon.enabled` is read per agent step | discovery can be muted without touching the scan queue, and a running pass stops at the next step boundary |
 
 ### Still open
 
@@ -843,7 +845,8 @@ VM.
 2. **Telegram bot token + chat id** (or an ntfy topic) — the outbox queues messages
    without one, and the dashboard says why nothing was sent.
 3. **OpenCode Go key** — export `OPENCODE_API_KEY` (or `OPENCODE_GO_API_KEY`) in
-   `/etc/keikan/env`. Without it the deterministic pipeline runs and triage is skipped.
+   `/etc/keikan/env`. Without it the pipeline waits: a scan whose candidates cannot be
+   triaged is wasted work, so the pump refuses to start.
 4. **GitHub token** — optional. Unauthenticated search allows 10 req/min; a fine-grained
    PAT with public read raises it to 30. Never required for fetching, which uses
    `git ls-remote` + the codeload tarball.

@@ -28,6 +28,13 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     "worker.heartbeat_seconds": 15,
     "worker.job_dir": "var/jobs",     # per-job scratch + sandbox root, deleted on finish
 
+    # --- updates -----------------------------------------------------------
+    "update.enabled": True,
+    "update.interval_minutes": 60,    # hourly `git fetch`: cheap, and a prompt is not urgent
+    "update.branch": "main",
+    "update.remote": "origin",
+    "update.auto_apply": False,       # False = banner + button, True = apply on detection
+
     # --- llm ---------------------------------------------------------------
     # OpenCode Go: OpenAI-compatible chat completions. The adapter sends a client
     # user agent and a stable per-conversation `x-opencode-session` header, which Go

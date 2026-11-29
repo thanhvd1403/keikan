@@ -22,7 +22,7 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from .. import __version__, buildinfo, config as cfg, db, status as statusmod
+from .. import __version__, buildinfo, config as cfg, db, status as statusmod, update
 from . import views
 from .render import render
 
@@ -45,8 +45,9 @@ def html(name: str, status: int = 200, **ctx) -> HTMLResponse:
         # Why scanning cannot start (spent window, no key); "" when it can. Shown in the
         # top bar so "running" never claims work that the pump will refuse.
         blocked = statusmod.scan_block(conn)
+        update_info = update.load(conn)
     body = render(name, build=buildinfo.current(), global_paused=paused,
-                  llm_block=blocked, **ctx)
+                  llm_block=blocked, update=update_info, **ctx)
     return HTMLResponse(body, status_code=status)
 
 
@@ -322,6 +323,51 @@ async def global_toggle(request: Request) -> RedirectResponse:
     return RedirectResponse(path, status_code=303)
 
 
+def _back_path(request: Request) -> str:
+    path = urllib.parse.urlparse(request.headers.get("referer", "")).path or "/"
+    return path if _safe_path(path) else "/"
+
+
+async def recon_toggle(request: Request) -> RedirectResponse:
+    """Recon-only switch: discovery off, the scan queue untouched."""
+    try:
+        with conn_ctx() as conn:
+            enabled = not bool(cfg.get(conn, "recon.enabled", True))
+            msg = views.set_recon_enabled(conn, enabled)
+    except ValueError as exc:
+        return RedirectResponse(f"{_back_path(request)}?err={urllib.parse.quote(str(exc))}",
+                                status_code=303)
+    return RedirectResponse(f"{_back_path(request)}?msg={urllib.parse.quote(msg)}",
+                            status_code=303)
+
+
+async def update_request(request: Request) -> RedirectResponse:
+    """Ask the host to pull and restart. Re-checks first: the banner can be stale."""
+    form = await read_form(request)
+
+    def work() -> str:
+        with conn_ctx() as conn:
+            update.check(conn, force=True)
+            return update.request(conn, "web")
+
+    try:
+        # `git fetch` is blocking; the async handler must not stall the event loop.
+        msg = await asyncio.to_thread(work)
+    except Exception as exc:  # noqa: BLE001 - a failed check is a message, not a 500
+        return back(request, form, "/", err=str(exc)[:300])
+    return back(request, form, "/", msg=msg)
+
+
+async def update_cancel(request: Request) -> RedirectResponse:
+    form = await read_form(request)
+    try:
+        with conn_ctx() as conn:
+            msg = update.cancel(conn, "web")
+    except Exception as exc:  # noqa: BLE001
+        return back(request, form, "/", err=str(exc)[:300])
+    return back(request, form, "/", msg=msg)
+
+
 # ---------------------------------------------------------------- idle fill
 def _pump_once() -> int:
     """One scheduling tick: refill the scan slot if it is empty."""
@@ -341,18 +387,46 @@ async def _pump_loop() -> None:
         await asyncio.sleep(interval)
 
 
+def _update_once() -> int:
+    """One hourly-ish check; returns how long to sleep next. Never blocks the loop."""
+    with conn_ctx() as conn:
+        interval = max(5, int(cfg.get(conn, "update.interval_minutes", 60) or 60))
+        update.check(conn)
+        return interval * 60
+
+
+async def _update_loop() -> None:
+    while True:
+        interval = 3600
+        try:
+            interval = await asyncio.to_thread(_update_once)
+        except Exception:
+            log.exception("update check failed")
+        await asyncio.sleep(interval)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(app):
+    # An apply that was killed between "updating" and "done" must not gate the pump
+    # forever. A *requested* update is legitimate and stays until the host acts.
+    with conn_ctx() as conn:
+        update.recover(conn)
+
     task = None
+    update_task = None
     if os.environ.get("KEIKAN_PUMP", "1") != "0":
         task = asyncio.create_task(_pump_loop())
+    if os.environ.get("KEIKAN_UPDATE", "1") != "0":
+        update_task = asyncio.create_task(_update_loop())
     try:
         yield
     finally:
-        if task is not None:
-            task.cancel()
+        for running in (task, update_task):
+            if running is None:
+                continue
+            running.cancel()
             with contextlib.suppress(asyncio.CancelledError):
-                await task
+                await running
 
 
 routes = [
@@ -362,6 +436,9 @@ routes = [
     Route("/queue/action", queue_action, methods=["POST"]),
     Route("/queue/reorder", queue_reorder, methods=["POST"]),
     Route("/queue/global", global_toggle, methods=["POST"]),
+    Route("/recon/toggle", recon_toggle, methods=["POST"]),
+    Route("/update", update_request, methods=["POST"]),
+    Route("/update/cancel", update_cancel, methods=["POST"]),
     Route("/targets/{target_id:int}", target_page),
     Route("/findings", findings_page),
     Route("/findings/{finding_id:int}", finding_page),

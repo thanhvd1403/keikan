@@ -41,6 +41,27 @@
     {% endif %}
   </form>
 </header>
+{% if update and update.phase == 'requested' %}
+<form class="updatebar pending" method="post" action="/update/cancel">
+  <span>update requested — waiting for the host to restart keikan</span>
+  <button type="submit" title="Cancel the request; nothing has been changed yet">cancel</button>
+</form>
+{% elif update and update.phase == 'updating' %}
+<div class="updatebar pending">
+  <span>updating keikan — the dashboard may drop for a moment</span>
+</div>
+{% elif update and update.phase == 'failed' %}
+<form class="updatebar bad" method="post" action="/update/cancel">
+  <span>update failed: {{ update.error or 'see journalctl -u keikan-update' }}</span>
+  <button type="submit" title="Dismiss; the previous commit is still running">dismiss</button>
+</form>
+{% elif update and update.behind %}
+<form class="updatebar" method="post" action="/update">
+  <span>update available · <code>{{ update.local_sha }}</code> → <code>{{ update.remote_sha }}</code></span>
+  <button class="primary" type="submit"
+          title="Stop keikan, pull {{ update.remote_sha }}, migrate and start again">update &amp; restart</button>
+</form>
+{% endif %}
 <main>
   {% if msg %}<p class="flash ok">{{ msg }}</p>{% endif %}
   {% if err %}<p class="flash err">{{ err }}</p>{% endif %}

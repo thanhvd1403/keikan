@@ -90,8 +90,10 @@ OPENCODE_API_KEY=sk-...
 EOF
 sudo chmod 600 /etc/keikan/env
 
-sudo cp ops/keikan-web.service ops/keikan-worker.service /etc/systemd/system/
-sudo systemctl enable --now keikan-web keikan-worker
+sudo cp ops/keikan-web.service ops/keikan-worker.service \
+        ops/keikan-update.service ops/keikan-update.path /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now keikan-web keikan-worker keikan-update.path
 sudo -u keikan env KEIKAN_DB=/var/lib/keikan/state.db \
   /opt/keikan/.venv/bin/python -m keikan doctor
 ```
@@ -157,22 +159,55 @@ below `sandbox.min_free_mb` (1500 MB), so leave that much headroom on that parti
 it ever runs out, triage loses its shell but keeps read/grep/write/edit and the job
 still finishes.
 
-## Editing on the VM
+## Updating
+
+keikan updates itself. Every `update.interval_minutes` (default 60) the dashboard fetches
+`origin/main` without touching the working tree; when HEAD is behind, every page grows a
+banner with the two commits. **update & restart** writes
+`/var/lib/keikan/update.request`, which `keikan-update.path` hands to the root unit
+`keikan-update.service`. That unit:
+
+1. stops the worker and the dashboard (nothing runs old code while files move),
+2. runs `keikan update --apply` as `keikan`: refuses a dirty checkout, pulls
+   fast-forward-only, reinstalls `requirements.txt` when it changed, applies migrations,
+3. hands every in-flight job back to `queued` with its position and attempt count intact,
+4. starts both services again — also when the update failed, so the old commit returns.
 
 ```bash
-sudo -u keikan git -C /opt/keikan pull
-sudo systemctl restart keikan-web keikan-worker   # ~1 second, no build step
+sudo systemctl status keikan-update.path     # enabled during the deploy step
+sudo journalctl -u keikan-update -n 50       # why an update was refused
+/opt/keikan/.venv/bin/python -m keikan update   # check without applying (JSON-ish)
+```
+
+`update.auto_apply=true` skips the click; `update.enabled=false` stops the check. The
+request file is only a trigger: the updater re-resolves the branch from the remote, so a
+forged request cannot install anything that is not already on GitHub. Local edits are
+refused, never reset.
+
+**Installing this on a box that predates it is a one-time manual step:** copy
+`ops/keikan-update.{service,path}`, add the `ReadWritePaths=/opt/keikan/.git` line to
+`keikan-web.service`, `daemon-reload`, then `systemctl enable --now keikan-update.path`.
+From then on the banner can update the code that implements the banner.
+
+The manual path is the same work without the path unit:
+
+```bash
+sudo systemctl stop keikan-web keikan-worker
+sudo -u keikan env KEIKAN_DB=/var/lib/keikan/state.db \
+  /opt/keikan/.venv/bin/python -m keikan update --apply
+sudo systemctl start keikan-web keikan-worker
 sudo journalctl -u keikan-worker -f
 ```
 
-The web unit runs `python -m keikan init` in `ExecStartPre`, so `git pull && restart` also
-applies any pending migrations. Migrations are additive and tracked in `schema_meta`.
+The web unit also runs `python -m keikan init` in `ExecStartPre`, so a plain
+`git pull && systemctl restart` still applies pending migrations. Migrations are additive
+and tracked in `schema_meta`.
 
 ## What the dashboard does
 
 | Page | State |
 |---|---|
-| Overview | counts, both lanes, runtime strip (worker / LLM / ast-grep / sandbox / disk), event feed |
+| Overview | counts, both lanes, runtime strip (worker / LLM / ast-grep / sandbox / disk / recon switch), event feed |
 | Queue | two boards, drag or arrow reorder, icon actions, deferred and removed collapsed below |
 | Target | jobs, findings, recon signals, one timeline of scan + LLM + shell activity |
 | Findings | filter by triage / severity / capability |

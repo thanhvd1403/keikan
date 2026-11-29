@@ -2,5 +2,6 @@
 * text=auto eol=lf
 *.sh text eol=lf
 *.service text eol=lf
+*.path text eol=lf
 *.png binary
 *.jpg binary

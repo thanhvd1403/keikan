@@ -29,6 +29,12 @@
     sandbox {{ runtime.sandbox.backend }}{% if not runtime.sandbox.rootfs_ready %} (no rootfs){% endif %}
   </span>
   <span class="tag">{{ runtime.free_mb|num }} MB free</span>
+  <form method="post" action="/recon/toggle">
+    <button class="tag {{ 'ok' if conf['recon.enabled'] else 'warn' }}"
+            title="{{ 'Stop the recon agent; the scan queue keeps running' if conf['recon.enabled'] else 'Resume the recon agent' }}">
+      recon {{ 'on · stop' if conf['recon.enabled'] else 'off · start' }}
+    </button>
+  </form>
   <a class="rt-link" href="/config">config →</a>
 </div>
 

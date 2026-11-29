@@ -615,3 +615,27 @@ td.bad { color: var(--red); }
   .cards { grid-template-columns: 1fr 1fr; }
   .brand .ver { display: none; }
 }
+
+/* ---------------------------------------------------------------- updates */
+.updatebar {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 9px 22px; font-size: 12.5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--blue) 35%, transparent);
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+}
+.updatebar span { flex: 1; min-width: 220px; }
+.updatebar code { font-size: 11.5px; }
+.updatebar button { font-size: 12px; padding: 4px 10px; }
+.updatebar.pending {
+  border-color: color-mix(in srgb, var(--yellow) 40%, transparent);
+  background: color-mix(in srgb, var(--yellow) 10%, transparent);
+}
+.updatebar.bad {
+  border-color: color-mix(in srgb, var(--red) 40%, transparent);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+  color: var(--red);
+}
+
+/* the recon switch is a button that looks like the other runtime chips */
+.runtime form { display: contents; }
+.runtime button.tag { padding: 1px 7px; line-height: 1.5; }

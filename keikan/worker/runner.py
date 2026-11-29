@@ -24,7 +24,7 @@ import socket
 import sqlite3
 import time
 
-from .. import __version__, buildinfo, config as cfg, db, notify, sandbox, status
+from .. import __version__, buildinfo, config as cfg, db, notify, sandbox, status, update
 from ..web import views
 from . import fetch, scanners, triage
 
@@ -427,6 +427,14 @@ def main(db_path: str | None = None, once: bool = False) -> int:
                 heartbeat(conn, wid)
                 conn.commit()
                 last_beat = now
+
+            if update.maintenance(conn):
+                # The update unit stops the services itself, but a manual `keikan
+                # update --apply` can run against a live worker. Neither may claim.
+                if once:
+                    break
+                time.sleep(tick)
+                continue
 
             job_id = take(conn, wid)
             if job_id is None:
