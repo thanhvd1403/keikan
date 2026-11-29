@@ -134,6 +134,18 @@ def _wipe(conn: sqlite3.Connection) -> None:
         "notifications", "events", "repo_cache", "workers",
     ):
         conn.execute(f"DELETE FROM {table}")
+    # A demo reset is not an update request: clear the banner state and the trigger
+    # file, or the next `seed-demo` would leave the pump gated behind a phantom update.
+    try:
+        conn.execute(
+            "UPDATE update_state SET checked_at = NULL, local_sha = NULL, remote_sha = NULL, "
+            "behind = 0, phase = NULL, detail = NULL, error = NULL, requested_at = NULL, "
+            "requested_by = NULL")
+    except sqlite3.OperationalError:   # pre-migration database
+        pass
+    from . import update
+
+    update.request_file(conn).unlink(missing_ok=True)
 
 
 def seed_demo(conn: sqlite3.Connection, reset: bool = False) -> dict:
