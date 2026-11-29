@@ -80,8 +80,7 @@ sudo -u keikan /opt/keikan/.venv/bin/pip install -r /opt/keikan/requirements.txt
 sudo -u keikan env KEIKAN_DB=/var/lib/keikan/state.db \
   /opt/keikan/.venv/bin/python -m keikan init
 
-sudo ops/mkrootfs.sh                      # one-time: the sandbox base tree (~350 MB)
-                                          # (cd /opt/keikan first; needs root)
+cd /opt/keikan && sudo ops/mkrootfs.sh   # one-time: sandbox base tree (~350 MB, root)
 
 sudo install -d -m 700 /etc/keikan
 sudo tee /etc/keikan/env >/dev/null <<'EOF'
@@ -93,7 +92,16 @@ sudo chmod 600 /etc/keikan/env
 
 sudo cp ops/keikan-web.service ops/keikan-worker.service /etc/systemd/system/
 sudo systemctl enable --now keikan-web keikan-worker
-sudo -u keikan /opt/keikan/.venv/bin/python -m keikan doctor
+sudo -u keikan env KEIKAN_DB=/var/lib/keikan/state.db \
+  /opt/keikan/.venv/bin/python -m keikan doctor
+```
+
+`doctor` should end with every row `ok` except `gitleaks` (optional). For any manual
+command, pass the database explicitly or export it in your shell:
+
+```bash
+export KEIKAN_DB=/var/lib/keikan/state.db
+sudo -u keikan -E /opt/keikan/.venv/bin/python -m keikan doctor
 ```
 
 Add a 2 GB swapfile first. Without it the box will OOM-kill the dashboard the moment a
@@ -106,6 +114,33 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 ```
 
 Reach it over Tailscale; the service binds loopback only on purpose.
+
+```bash
+# on the VM, publish the loopback port to your tailnet
+sudo tailscale serve --bg 8765
+# ...or from your laptop, without exposing anything:
+ssh -N -L 8765:127.0.0.1:8765 root@<vm>
+```
+
+### First run
+
+1. Open the dashboard (Tailscale URL or `http://127.0.0.1:8765` over the tunnel).
+   The switch reads **SCANNER RUNNING**. If it reads **LLM STOPPED**, hover it — the
+   tooltip names the missing key or the spent window.
+2. **Config → LLM**: set `llm.limit_5h_usd`, `llm.limit_daily_usd`, `llm.limit_weekly_usd`
+   to what you are willing to spend (a sane start is `0.5 / 1 / 2`; `0` means unlimited,
+   and hitting one stops the whole pipeline rather than producing untriageable scans).
+3. **Config → Recon**: `recon.min_stars`, `recon.languages`, and `recon.instructions` —
+   free text appended to the recon system prompt, e.g. *"prioritise lower-star repos
+   that look like internal tooling; skip anything already popular"*. Hard limits
+   (`recon.max_added`, allowed languages, github.com only) still win.
+4. Either wait for the 4-hourly recon pass, force one now with
+   `sudo -u keikan -E /opt/keikan/.venv/bin/python -m keikan recon`, or paste
+   `owner/repo` into the add bar on **Queue**. The pump starts the top item within 5 s
+   and the worker picks it up (watch `journalctl -u keikan-worker -f`).
+5. Before spending anything, you can burn in the deterministic half with
+   **Config → `triage.enabled = false`**: ast-grep and gitleaks still run, no LLM call is
+   made, and the queue is allowed to start even without a key.
 
 ### Memory
 
