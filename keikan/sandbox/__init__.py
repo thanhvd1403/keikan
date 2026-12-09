@@ -26,6 +26,7 @@ import os
 import pathlib
 import shutil
 import sqlite3
+import stat
 import sys
 import time
 from dataclasses import dataclass
@@ -216,6 +217,114 @@ def create_env(conn: sqlite3.Connection, job_id: int,
     return env
 
 
+# bwrap mounts these itself (`--dev`, `--proc`) on top of the sandbox root, so copying
+# them is wasted work at best, and a disk-filling bug at worst. The per-job copy runs as
+# the unprivileged keikan user, so `cp -a` commonly fails (it cannot mknod, and root-owned
+# files such as /var/lib/dpkg/lock are unreadable), and the fallback used to be a plain
+# `shutil.copytree`, which "copies" a device node by opening it and writing its byte
+# stream. /dev/random never ends: one such copy wrote 9.2 GB in eight minutes. Never copy
+# these.
+_COPY_SKIP_TOP = frozenset({"dev", "proc", "sys", "run"})
+
+
+def _copy_file(src: str, dst: str, **kwargs) -> str:
+    """`shutil.copy2` that refuses to stream special files.
+
+    This is the `copy_function` for `copytree`, so a stray fifo/socket/device deep in
+    the tree is skipped with a warning instead of silently becoming a regular file
+    full of whatever it produced when read.
+    """
+    try:
+        mode = os.lstat(src).st_mode
+    except OSError as exc:
+        log.warning("rootfs copy: cannot stat %s (%s); skipping", src, exc)
+        return dst
+    if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+        log.warning("rootfs copy: skipping special file %s (mode %o)", src, mode)
+        return dst
+    if stat.S_ISLNK(mode):
+        # Never let copy2 follow a link: it would stream the target's contents, which
+        # is exactly how a link to /dev/zero turns into a full disk.
+        _copy_link(pathlib.Path(src), pathlib.Path(dst))
+        return dst
+    try:
+        return shutil.copy2(src, dst, **kwargs)
+    except (OSError, shutil.Error) as exc:
+        log.warning("rootfs copy: skipping %s (%s)", src, exc)
+        return dst
+
+
+def _copy_link(src: pathlib.Path, dst: pathlib.Path) -> None:
+    """Recreate a symlink, tolerating one that `cp -a` already made."""
+    try:
+        target = os.readlink(src)
+    except OSError as exc:
+        log.warning("rootfs copy: cannot read symlink %s (%s); skipping", src, exc)
+        return
+    if dst.is_symlink():
+        try:
+            dst.unlink()
+        except OSError:
+            pass
+    elif dst.exists():
+        log.warning("rootfs copy: not replacing existing %s with a symlink", dst)
+        return
+    try:
+        os.symlink(target, dst)
+    except OSError as exc:
+        log.warning("rootfs copy: cannot link %s (%s); skipping", dst, exc)
+
+
+def _copy_tree(src: pathlib.Path, dst: pathlib.Path) -> None:
+    """Best-effort recursive copy: regular files and symlinks only.
+
+    Written out rather than using `shutil.copytree` because copytree aborts the whole
+    tree on the first `EEXIST` (a half-finished `cp -a` leaves symlinks behind) and
+    because its default file copy streams devices instead of skipping them.
+    """
+    dst.mkdir(parents=True, exist_ok=True)
+    for dirpath, dirnames, filenames in os.walk(src):
+        out = dst / pathlib.Path(dirpath).relative_to(src)
+        out.mkdir(parents=True, exist_ok=True)
+        for name in list(dirnames):
+            sub_src = pathlib.Path(dirpath) / name
+            if sub_src.is_symlink():
+                _copy_link(sub_src, out / name)
+                dirnames.remove(name)
+                continue
+            try:
+                (out / name).mkdir(exist_ok=True)
+            except OSError as exc:
+                log.warning("rootfs copy: cannot create %s (%s); skipping", out / name, exc)
+                dirnames.remove(name)
+        for name in filenames:
+            file_src = pathlib.Path(dirpath) / name
+            file_dst = out / name
+            if file_src.is_symlink():
+                _copy_link(file_src, file_dst)
+            else:
+                _copy_file(str(file_src), str(file_dst))
+
+
+def _copy_entry(src: pathlib.Path, dst: pathlib.Path, use_cp: bool) -> None:
+    """Copy one top-level entry, falling back to a filtered tree copy on failure."""
+    if use_cp:
+        res = run(["cp", "-a", "--reflink=auto", str(src), str(dst.parent)],
+                  timeout_s=300, max_output_bytes=8192)
+        if res.ok:
+            return
+        log.warning("rootfs copy: cp -a failed for %s (%s); copying it entry by entry",
+                    src.name, res.summary())
+    if src.is_symlink():
+        _copy_link(src, dst)
+    elif src.is_file():
+        _copy_file(str(src), str(dst))
+    elif src.is_dir():
+        _copy_tree(src, dst)
+    else:
+        log.warning("rootfs copy: skipping special top-level entry %s", src)
+
+
 def _copy_rootfs(conn: sqlite3.Connection, base: pathlib.Path,
                  dest: pathlib.Path) -> None:
     need_mb = int(cfg.get(conn, "sandbox.min_free_mb", 1500) or 1500)
@@ -225,14 +334,23 @@ def _copy_rootfs(conn: sqlite3.Connection, base: pathlib.Path,
                            f"(sandbox.min_free_mb={need_mb})")
     dest.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    if which("cp"):
-        res = run(["cp", "-a", "--reflink=auto", f"{base}/.", f"{dest}/"],
-                  timeout_s=300, max_output_bytes=8192)
-        if not res.ok:
-            log.warning("cp -a failed (%s); falling back to copytree", res.summary())
-            shutil.copytree(base, dest, symlinks=True, dirs_exist_ok=True)
-    else:
-        shutil.copytree(base, dest, symlinks=True, dirs_exist_ok=True)
+    use_cp = which("cp") is not None
+    failed: list[str] = []
+    for entry in sorted(base.iterdir()):
+        target = dest / entry.name
+        if entry.name in _COPY_SKIP_TOP:
+            # Empty mount points: bwrap fills these in with fresh devtmpfs/proc.
+            target.mkdir(exist_ok=True)
+            continue
+        try:
+            _copy_entry(entry, target, use_cp)
+        except (OSError, shutil.Error) as exc:
+            failed.append(f"{entry.name}: {exc}")
+    if failed:
+        log.error("rootfs copy could not copy %d entr%s: %s",
+                  len(failed), "y" if len(failed) == 1 else "ies", "; ".join(failed[:5]))
+    if not (dest / "usr").is_dir() and not (dest / "bin").is_dir():
+        raise SandboxError("rootfs copy did not produce a usable tree")
     log.info("rootfs copy for job done in %.1fs", time.monotonic() - started)
 
 
@@ -352,7 +470,8 @@ def sandboxed_repo(conn: sqlite3.Connection, repo: pathlib.Path) -> tuple[str, s
 
 def run_scanner(conn: sqlite3.Connection, argv: list[str], repo: pathlib.Path, *,
                 timeout_s: float, net: bool = False, mem_mb: int | None = None,
-                rw_dirs: list[pathlib.Path] | None = None) -> ProcResult:
+                rw_dirs: list[pathlib.Path] | None = None,
+                extra_binds: tuple[str, ...] = ()) -> ProcResult:
     """One scanner subprocess: read-only repo, no network, memory capped."""
     conf = cfg.load(conn)
     try:
@@ -367,6 +486,9 @@ def run_scanner(conn: sqlite3.Connection, argv: list[str], repo: pathlib.Path, *
     if name == "bwrap":
         found = which(argv[0])
         binds = (str(pathlib.Path(found).resolve().parent),) if found else ()
+        # Caller-supplied host paths (e.g. the ast-grep rule pack) are bound at the
+        # same path so an absolute --config argument resolves inside the sandbox.
+        binds = tuple(binds) + tuple(extra_binds)
         rw = [(str(d.resolve()), f"/out{'' if i == 0 else i}")
               for i, d in enumerate(rw_dirs or [])]
         full = bwrap.scan_argv(repo, argv, extra_binds=binds, rw_binds=rw, net=net)
