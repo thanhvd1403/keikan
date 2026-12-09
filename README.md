@@ -167,9 +167,35 @@ sudo tailscale serve --bg 8765
 ssh -N -L 8765:127.0.0.1:8765 root@<vm>
 ```
 
+Three things about `serve` that are not obvious, and each of them fails in a way that
+looks like keikan is broken:
+
+- **`serve` is not `funnel`.** `serve` puts the port on your tailnet only; `funnel` is
+  the one that publishes to the public internet. Never use `funnel` here — keikan has no
+  login, so the tailnet is the entire access-control story.
+- **`--bg 8765` needs HTTPS certificates.** It serves on `:443` and provisions a cert
+  first. With MagicDNS or HTTPS certificates off in the admin console, `CertDomains` is
+  empty in `tailscale status --json` and the command **hangs with no output** instead of
+  failing. Either enable both, or serve plain HTTP over the tailnet:
+
+  ```bash
+  sudo tailscale serve --bg --http=80 8765
+  ```
+
+  This is still encrypted: it is HTTP *inside* the WireGuard tunnel, and the listener
+  stays bound to `tailscale0`, so nothing appears on the public interface.
+- **Reach it by MagicDNS name, not by IP.** `serve` routes on the `Host` header, so
+  `http://100.x.y.z/` answers `404 page not found` while
+  `http://<node>.<tailnet>.ts.net/` works. That 404 comes from `tailscaled`, not from
+  keikan — the dashboard is fine.
+
+The serve config lives in tailscaled's state, so it comes back on its own after a restart
+with no unit file involved. Undo with `tailscale serve --http=80 off`.
+
 ### First run
 
-1. Open the dashboard (Tailscale URL or `http://127.0.0.1:8765` over the tunnel).
+1. Open the dashboard (`http://<node>.<tailnet>.ts.net/` — the MagicDNS name, not the
+   tailnet IP — or `http://127.0.0.1:8765` over the tunnel).
    The switch reads **SCANNER RUNNING**. If it reads **LLM STOPPED**, hover it — the
    tooltip names the missing key or the spent window.
 2. **Config → LLM**: set `llm.limit_5h_usd`, `llm.limit_daily_usd`, `llm.limit_weekly_usd`
