@@ -139,6 +139,7 @@ KEYS: dict[str, str] = {
     # notify
     "notify.channel": "Where alerts go: telegram, ntfy, or none.",
     "notify.telegram_chat_id": "Chat id to send Telegram alerts to.",
+    "notify.telegram_thread_id": "Forum topic/thread id for Telegram alerts (empty or none = main thread).",
     "notify.telegram_token_env": "Env var holding the Telegram bot token.",
     "notify.ntfy_url": "ntfy server base URL.",
     "notify.ntfy_topic_env": "Env var holding the ntfy topic.",

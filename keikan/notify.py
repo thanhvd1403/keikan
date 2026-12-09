@@ -127,9 +127,14 @@ def _telegram(conn: sqlite3.Connection, payload: dict) -> None:
     chat = str(cfg.get(conn, "notify.telegram_chat_id") or "")
     if not token or not chat:
         raise RuntimeError("telegram token or chat id missing")
+    body = {"chat_id": chat, "text": _text(payload), "disable_web_page_preview": True}
+    # Optional forum topic / thread. Empty or "none" means the chat's main thread.
+    thread = str(cfg.get(conn, "notify.telegram_thread_id") or "").strip()
+    if thread and thread.lower() != "none":
+        body["message_thread_id"] = int(thread) if thread.isdigit() else thread
     resp = httpx.post(
         f"https://api.telegram.org/bot{token}/sendMessage",
-        json={"chat_id": chat, "text": _text(payload), "disable_web_page_preview": True},
+        json=body,
         timeout=15,
     )
     if resp.status_code >= 400:

@@ -121,6 +121,7 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     # --- notifications -----------------------------------------------------
     "notify.channel": "telegram",     # telegram | ntfy | none
     "notify.telegram_chat_id": "",
+    "notify.telegram_thread_id": "",   # forum topic id; empty/"none" = main thread
     "notify.telegram_token_env": "KEIKAN_TELEGRAM_TOKEN",
     "notify.ntfy_url": "https://ntfy.sh",
     "notify.ntfy_topic_env": "KEIKAN_NTFY_TOPIC",
