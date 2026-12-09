@@ -7,3 +7,5 @@ var/
 *.db-shm
 .pytest_cache/
 .ruff_cache/
+.cache/
+bwtest.py

@@ -165,7 +165,8 @@ def _astgrep(conn: sqlite3.Connection, repo: pathlib.Path,
     argv = [exe, "scan", "--config", str(config / "sgconfig.yml"),
             "--json=stream", "--include-metadata", target]
     version = _version([exe, "--version"])
-    res = sandbox.run_scanner(conn, argv, repo, timeout_s=timeout_s, net=False)
+    res = sandbox.run_scanner(conn, argv, repo, timeout_s=timeout_s, net=False,
+                              extra_binds=(str(config.resolve()),))
     if res.timed_out:
         return [], version, argv, f"timed out after {timeout_s:.0f}s"
     if not res.stdout.strip():
