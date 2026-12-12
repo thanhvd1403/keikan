@@ -49,6 +49,7 @@ def files(folder: str) -> list[pathlib.Path]:
 
 
 DOMAIN = (files("queue") + files("worker") + files("sandbox") + files("recon")
+          + files("llm")
           + [ROOT / "events.py", ROOT / "overview.py", ROOT / "settings.py",
              ROOT / "extensions.py"])
 for path in DOMAIN:

@@ -9,6 +9,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from keikan import config as cfg, db, status  # noqa: E402
 from keikan.queue import pump  # noqa: E402
 from keikan.worker import runner  # noqa: E402
+from keikan.worker.job import budget_park, spend_stop  # noqa: E402
 
 conn = db.connect()
 ok = True
@@ -86,7 +87,7 @@ else:
                  (job_id,))
 conn.commit()
 report = {"job_id": job_id}
-out = runner._budget_park(conn, report, job_id, "5-hour spend limit reached (test)")
+out = budget_park(conn, report, job_id, "5-hour spend limit reached (test)")
 row = conn.execute("SELECT state, attempts, last_error FROM jobs WHERE id = ?",
                    (job_id,)).fetchone()
 check("job goes back to queued", row["state"] == "queued", row["state"])
@@ -99,9 +100,9 @@ check("an event explains it", conn.execute(
 check("return value names the state", out["state"] == "parked", out["state"])
 
 print("T7 a per-job token stop is not a global stop")
-check("token budget messages do not match", runner._spend_stop(
+check("token budget messages do not match", spend_stop(
     {"stopped": "budget", "error": "token budget: need ~100, 10 left of 40000"}) == "")
-check("dollar messages do", "5-hour" in runner._spend_stop(
+check("dollar messages do", "5-hour" in spend_stop(
     {"stopped": "budget", "error": "5-hour spend limit reached ($0.50 of $0.50)"}))
 
 # leave the shared test DB usable

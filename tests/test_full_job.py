@@ -9,7 +9,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from keikan import config as cfg, db  # noqa: E402
 from keikan.llm import Reply, ToolCall  # noqa: E402
-from keikan.worker import runner, triage  # noqa: E402
+from keikan.worker import fetch, runner, triage  # noqa: E402
 from keikan.worker.fetch import Snapshot  # noqa: E402
 
 conn = db.connect()
@@ -26,7 +26,7 @@ for key in ("llm.limit_5h_usd", "llm.limit_daily_usd", "llm.limit_weekly_usd"):
 
 fixture = pathlib.Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "fixture"
 SHA = f"{int(time.time() * 1000):040x}"[-40:]   # a fresh commit each run, so it re-scans
-runner.fetch.fetch = lambda c, t: Snapshot(  # type: ignore[assignment]
+fetch.fetch = lambda c, t: Snapshot(  # type: ignore[assignment]
     sha=SHA, branch="main", committed_at=1795880000000, path=fixture,
     bytes=4096, cached=True)
 

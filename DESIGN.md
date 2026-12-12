@@ -96,7 +96,9 @@ Rules that keep it safe:
     notify.py               # outbox → Telegram / ntfy, summary only
     seed.py                 # demo data for the dashboard
     llm/
-      adapter.py            # OpenAI-compatible chat, tools, budget, session header
+      adapter.py            # HTTP client + the chat() call; no SDK
+      wire.py               # dataclasses, session id, usage/tool-call parsing
+      budget.py             # token cap + dollar windows, checked before every call
     agent/
       loop.py               # tool-calling loop with step/time limits
       tools.py              # read / grep / write / edit / bash + path contract
@@ -105,7 +107,9 @@ Rules that keep it safe:
       scheduler.py          # pump, preemption, leases, ensure_job
       commands.py           # play/pause/reorder/add, global pause, recon switch
     worker/
-      runner.py             # adopt → fetch → scan → triage → report; leases, retries
+      runner.py             # the loop: heartbeat, update gate, scan, recon, sleep
+      lease.py              # identity, lease, take/stage/owned
+      job.py                # one job: fetch → scan → triage → report, retries
       fetch.py              # ls-remote sha, tarball, safe extract, LRU cache
       scanners.py           # ast-grep (+ gitleaks) → Candidate → findings
       triage.py             # the triage session, save_finding, budget report
