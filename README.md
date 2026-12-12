@@ -309,3 +309,8 @@ and let other people use it over a network, they are entitled to your modified s
 The bundled ast-grep rules under `keikan/rules/` are original to this project and carry the
 same licence. Third-party components keep their own: ast-grep (MIT), Starlette (BSD-3),
 uvicorn (BSD-3), Jinja2 (BSD-3), httpx (BSD-3), SQLite (public domain).
+
+`.opencode/skills/` vendors [Agent Skills](https://github.com/addyosmani/agent-skills) by
+Addy Osmani (MIT) as process guides for coding agents. They are documentation, not part of
+the running program; the licence and the exact upstream commit are recorded in
+`.opencode/skills/UPSTREAM`. `AGENTS.md` is the project's working agreement for agents.

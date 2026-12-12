@@ -1,0 +1,31 @@
+Agent Skills
+============
+
+Source:  https://github.com/addyosmani/agent-skills
+Commit:  57d90c8b288b6d87787e6451f24af6e095ef4488  (2026-12-02)
+Vendored: 2026-12-12
+
+Contents
+--------
+  skills/    unmodified copies of the upstream `skills/` directory (26 skills)
+  ../agents/ unmodified copies of the upstream `agents/` directory (5 personas);
+             two skills reference them as `../../agents/<name>.md`
+
+License
+-------
+MIT, Copyright (c) 2025 Addy Osmani. The full text is in `LICENSE` next to this
+file. keikan itself is AGPL-3.0-only; this directory is third-party material
+under its own licence and is not linked into the keikan program.
+
+Updating
+--------
+Do not edit the vendored files; local edits are lost on the next sync and make
+the diff unreadable. To update, copy `skills/` and `agents/` from the new
+upstream commit, update the two lines above, then review:
+
+    git diff --stat .opencode
+    git diff .opencode/skills/*/SKILL.md | head -100
+
+OpenCode discovers `.opencode/skills/<id>/SKILL.md` automatically. Skills are
+process guides for coding agents and are not imported by the keikan runtime, so
+they are safe to ship in the deployed checkout.
