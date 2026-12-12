@@ -119,8 +119,11 @@ Rules that keep it safe:
       mcp.py                # minimal Streamable-HTTP MCP client (Exa)
       buckets.py            # persistent token buckets
     sandbox/
-      __init__.py           # env lifecycle, run_bash / run_scanner, sweep
-      base.py               # SandboxError, shared without an import cycle
+      __init__.py           # public API re-exports
+      base.py               # Env, SandboxError, the package logger
+      backend.py            # capability probe, backend selection, describe
+      lifecycle.py          # create/destroy/sweep job dirs, disk usage
+      exec.py               # run_bash, run_scanner, sandboxed_repo
       rootfs.py             # per-job copy of the base tree (the disk-risk code)
       bwrap.py              # argv builders (pure, testable)
       local.py              # dev-only, refuses unless explicitly enabled
