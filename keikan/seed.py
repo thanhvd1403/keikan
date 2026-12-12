@@ -3,7 +3,7 @@
 This is disposable: `python -m keikan seed-demo --reset` is safe to re-run.
 
 The prioritised queue holds the running job on purpose: that is the invariant the
-scheduler enforces in views.enforce_priority, so the seed must not contradict it.
+scheduler enforces in queue.enforce_priority, so the seed must not contradict it.
 """
 
 from __future__ import annotations
@@ -195,7 +195,7 @@ def seed_demo(conn: sqlite3.Connection, reset: bool = False) -> dict:
         ids = {r["repo"]: r["id"] for r in conn.execute("SELECT id, repo FROM targets")}
 
         # A paused run belongs at the head of the prioritized queue (same rule as
-        # views.pause_target), so the demo state matches what the UI would produce.
+        # queue.pause_target), so the demo state matches what the UI would produce.
         conn.execute(
             "UPDATE targets SET lane = 'user', position = "
             "(SELECT COALESCE(MIN(position), 1) - 1 FROM targets "

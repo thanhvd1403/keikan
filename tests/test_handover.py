@@ -11,8 +11,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 os.environ["OPENCODE_API_KEY"] = "sk-test-not-used"
 
 from keikan import db  # noqa: E402
+from keikan.queue import move, play_target, pump, reorder  # noqa: E402
 from keikan.queue.model import slot_holder  # noqa: E402
-from keikan.web import views  # noqa: E402
+from keikan.web.queries import queue_positions  # noqa: E402
 
 conn = db.connect(pathlib.Path(__file__).resolve().parents[1] / "var" / "tmp" / "handover.db")
 db.migrate(conn)
@@ -38,7 +39,7 @@ grafana, caddy = ids["grafana"], ids["caddy"]
 
 # The seed leaves caddy paused from an earlier run; clear the hold so it can take the slot.
 conn.execute("UPDATE jobs SET paused_at = NULL, paused_by = NULL WHERE target_id = ?", (caddy,))
-views.pump(conn)
+pump(conn)
 conn.commit()
 
 
@@ -62,16 +63,16 @@ check("the seeded head is the runner", runner() == caddy, runner())
 check("the queue has two prioritized targets", len(order()) == 2, order())
 
 print("T1 drag the runner below #1")
-views.play_target(conn, grafana)   # make grafana the head, caddy the next one up
+play_target(conn, grafana)   # make grafana the head, caddy the next one up
 conn.commit()
 check("grafana is the runner before the drag", runner() == grafana, runner())
-views.reorder(conn, "user", [caddy, grafana])
+reorder(conn, "user", [caddy, grafana])
 conn.commit()
 check("grafana was held", bool(job_pause(grafana)["paused_at"])
       and job_pause(grafana)["paused_by"] == "user", dict(job_pause(grafana)))
 check("caddy took the slot", runner() == caddy, runner())
 check("caddy is now the head of the lane", order()[0] == caddy, order())
-pos = views.queue_positions(conn)
+pos = queue_positions(conn)
 check("the held item is #1 under the runner", pos.get(grafana) == 1, pos)
 check("the runner has no number", caddy not in pos, pos)
 ev = conn.execute("SELECT kind, data FROM events ORDER BY id DESC LIMIT 1").fetchone()
@@ -82,24 +83,24 @@ print("   order:", [(r["id"], r["position"]) for r in conn.execute(
     "SELECT id, position FROM targets WHERE lane='user' ORDER BY position")])
 
 print("T2 the arrow path behaves the same")
-views.play_target(conn, grafana)   # grafana runs again, caddy preempted
+play_target(conn, grafana)   # grafana runs again, caddy preempted
 conn.commit()
 check("grafana runs again", runner() == grafana, runner())
-views.move(conn, grafana, "down")
+move(conn, grafana, "down")
 conn.commit()
 check("grafana was held again", job_pause(grafana)["paused_by"] == "user",
       dict(job_pause(grafana)))
 check("caddy took the slot again", runner() == caddy, runner())
-check("numbering is still gapless", sorted(views.queue_positions(conn).values())
-      == list(range(1, len(views.queue_positions(conn)) + 1)), views.queue_positions(conn))
+check("numbering is still gapless", sorted(queue_positions(conn).values())
+      == list(range(1, len(queue_positions(conn)) + 1)), queue_positions(conn))
 
 print("T3 dragging a non-runner does not hold anything")
-views.play_target(conn, grafana)
+play_target(conn, grafana)
 conn.commit()
 agent = [r["id"] for r in conn.execute(
     "SELECT id FROM targets WHERE state='active' AND deferred_at IS NULL AND lane='agent' "
     "ORDER BY position, id")]
-views.reorder(conn, "agent", list(reversed(agent)))
+reorder(conn, "agent", list(reversed(agent)))
 conn.commit()
 check("runner unchanged", runner() == grafana, runner())
 check("runner not held", not job_pause(grafana)["paused_at"], dict(job_pause(grafana)))

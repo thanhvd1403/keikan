@@ -1,4 +1,4 @@
-"""Starlette app: routes only. Queries live in views.py, formatting in render.py.
+"""Starlette app: routes only. Queries live in queries.py, formatting in render.py.
 
 Binds to 127.0.0.1 and is reached over Tailscale. No auth layer by design —
 adding a login screen to a single-user box that already requires a WireGuard
@@ -23,7 +23,24 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from .. import __version__, buildinfo, config as cfg, db, status as statusmod, update
-from . import views
+from .. import extensions, settings
+from ..overview import overview
+from ..queue import (
+    add_target,
+    enqueue_job,
+    is_globally_paused,
+    move,
+    pause_target,
+    play_target,
+    pump,
+    reorder,
+    set_deferred,
+    set_global_paused,
+    set_ignored,
+    set_lane,
+    set_recon_enabled,
+)
+from . import queries
 from .render import render
 
 STATIC = __import__("pathlib").Path(__file__).with_name("static")
@@ -41,7 +58,7 @@ def conn_ctx() -> Iterator[sqlite3.Connection]:
 
 def html(name: str, status: int = 200, **ctx) -> HTMLResponse:
     with conn_ctx() as conn:
-        paused = views.is_globally_paused(conn)
+        paused = is_globally_paused(conn)
         # Why scanning cannot start (spent window, no key); "" when it can. Shown in the
         # top bar so "running" never claims work that the pump will refuse.
         blocked = statusmod.scan_block(conn)
@@ -95,9 +112,9 @@ def truthy(value: str | None) -> bool:
 # ---------------------------------------------------------------- pages
 def dashboard(request: Request) -> HTMLResponse:
     with conn_ctx() as conn:
-        data = views.overview(conn)
-        lanes = views.boards(conn)
-        events = views.recent_events(conn, 12)
+        data = overview(conn)
+        lanes = queries.boards(conn)
+        events = queries.recent_events(conn, 12)
         conf = cfg.load(conn)
         runtime = statusmod.runtime(conn)
     return html("dashboard.html", page="dashboard", data=data,
@@ -109,7 +126,7 @@ def dashboard(request: Request) -> HTMLResponse:
 
 def queue_page(request: Request) -> HTMLResponse:
     with conn_ctx() as conn:
-        lanes = views.boards(conn)
+        lanes = queries.boards(conn)
     return html("queue.html", page="queue", **lanes,
                 msg=request.query_params.get("msg", ""),
                 err=request.query_params.get("err", ""))
@@ -121,8 +138,8 @@ def target_page(request: Request) -> HTMLResponse:
     except (TypeError, ValueError):
         return html("404.html", status=400, page="")
     with conn_ctx() as conn:
-        detail = views.target_detail(conn, target_id)
-        logs = views.logs_for_target(conn, target_id) if detail else []
+        detail = queries.target_detail(conn, target_id)
+        logs = queries.logs_for_target(conn, target_id) if detail else []
     if detail is None:
         return html("404.html", status=404, page="")
     return html("target.html", page="queue", msg=request.query_params.get("msg", ""),
@@ -132,7 +149,7 @@ def target_page(request: Request) -> HTMLResponse:
 def findings_page(request: Request) -> HTMLResponse:
     params = request.query_params
     sort = params.get("sort", "severity")
-    if sort not in views.SORTS:
+    if sort not in queries.SORTS:
         sort = "severity"
 
     # A hidden input per group means "submitted with nothing checked" is different
@@ -145,7 +162,7 @@ def findings_page(request: Request) -> HTMLResponse:
     capability = picked("capability")
 
     with conn_ctx() as conn:
-        rows = views.findings_list(conn, triage=triage, severity=severity,
+        rows = queries.findings_list(conn, triage=triage, severity=severity,
                                    capability=capability, sort=sort)
         caps = [r["capability"] for r in conn.execute(
             "SELECT DISTINCT capability FROM findings WHERE capability IS NOT NULL ORDER BY 1"
@@ -160,7 +177,7 @@ def finding_page(request: Request) -> HTMLResponse:
     except (TypeError, ValueError):
         return html("404.html", status=400, page="")
     with conn_ctx() as conn:
-        detail = views.finding_detail(conn, finding_id)
+        detail = queries.finding_detail(conn, finding_id)
     if detail is None:
         return html("404.html", status=404, page="")
     return html("finding.html", page="findings", **detail)
@@ -168,14 +185,14 @@ def finding_page(request: Request) -> HTMLResponse:
 
 def tokens_page(request: Request) -> HTMLResponse:
     with conn_ctx() as conn:
-        report = views.token_report(conn)
+        report = queries.token_report(conn)
         conf = cfg.load(conn)
     return html("tokens.html", page="tokens", conf=conf, **report)
 
 
 def config_page(request: Request) -> HTMLResponse:
     with conn_ctx() as conn:
-        sections = views.config_sections(conn)
+        sections = settings.config_sections(conn)
     return html("config.html", page="config", sections=sections,
                 open_group=request.query_params.get("open", ""),
                 msg=request.query_params.get("msg", ""),
@@ -184,7 +201,7 @@ def config_page(request: Request) -> HTMLResponse:
 
 def extensions_page(request: Request) -> HTMLResponse:
     with conn_ctx() as conn:
-        rows = views.extension_rows(conn)
+        rows = extensions.extension_rows(conn)
     return html("extensions.html", page="extensions", rows=rows,
                 msg=request.query_params.get("msg", ""),
                 err=request.query_params.get("err", ""))
@@ -206,7 +223,7 @@ async def queue_add(request: Request) -> RedirectResponse:
     form = await read_form(request)
     try:
         with conn_ctx() as conn:
-            target_id = views.add_target(conn, form.get("repo", ""))
+            target_id = add_target(conn, form.get("repo", ""))
         return back(request, form, f"/targets/{target_id}", msg="target added")
     except ValueError as exc:
         return RedirectResponse(f"/queue?err={urllib.parse.quote(str(exc))}", status_code=303)
@@ -222,26 +239,26 @@ async def queue_action(request: Request) -> RedirectResponse:
     try:
         with conn_ctx() as conn:
             if op == "scan":
-                ok = views.enqueue_job(conn, target_id)
+                ok = enqueue_job(conn, target_id)
                 return back(request, form, msg="job queued" if ok else "job already pending")
             elif op == "play":
-                msg = views.play_target(conn, target_id)
+                msg = play_target(conn, target_id)
             elif op == "pause":
-                msg = views.pause_target(conn, target_id)
+                msg = pause_target(conn, target_id)
             elif op == "pin":
-                msg = views.set_lane(conn, target_id, "user")
+                msg = set_lane(conn, target_id, "user")
             elif op == "unpin":
-                msg = views.set_lane(conn, target_id, "agent")
+                msg = set_lane(conn, target_id, "agent")
             elif op == "defer":
-                msg = views.set_deferred(conn, target_id, True)
+                msg = set_deferred(conn, target_id, True)
             elif op == "undefer":
-                msg = views.set_deferred(conn, target_id, False)
+                msg = set_deferred(conn, target_id, False)
             elif op == "remove":
-                msg = views.set_ignored(conn, target_id, True)
+                msg = set_ignored(conn, target_id, True)
             elif op == "restore":
-                msg = views.set_ignored(conn, target_id, False)
+                msg = set_ignored(conn, target_id, False)
             elif op in ("up", "down"):
-                msg = views.move(conn, target_id, op)
+                msg = move(conn, target_id, op)
             else:
                 raise ValueError(f"unknown action {op!r}")
         return back(request, form, msg=msg)
@@ -263,7 +280,7 @@ async def queue_reorder(request: Request) -> JSONResponse:
                             status_code=400)
     try:
         with conn_ctx() as conn:
-            views.reorder(conn, lane, ids)
+            reorder(conn, lane, ids)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     return JSONResponse({"ok": True})
@@ -276,7 +293,7 @@ async def config_set(request: Request) -> RedirectResponse:
     back = "/config?msg=saved" + (f"&open={urllib.parse.quote(open_group)}" if open_group else "")
     try:
         with conn_ctx() as conn:
-            views.set_config(conn, form.get("key", ""), form.get("value", ""),
+            settings.set_config(conn, form.get("key", ""), form.get("value", ""),
                              text=form.get("kind") == "text")
         return RedirectResponse(back, status_code=303)
     except ValueError as exc:
@@ -290,7 +307,7 @@ async def extension_add(request: Request) -> RedirectResponse:
     form = await read_form(request)
     try:
         with conn_ctx() as conn:
-            views.add_extension(conn, form.get("kind", ""), form.get("name", ""),
+            extensions.add_extension(conn, form.get("kind", ""), form.get("name", ""),
                                 form.get("spec", ""))
         return RedirectResponse("/extensions?msg=saved", status_code=303)
     except ValueError as exc:
@@ -301,7 +318,7 @@ async def extension_toggle(request: Request) -> RedirectResponse:
     form = await read_form(request)
     try:
         with conn_ctx() as conn:
-            views.toggle_extension(conn, int(form.get("id", "0")))
+            extensions.toggle_extension(conn, int(form.get("id", "0")))
         return RedirectResponse("/extensions?msg=toggled", status_code=303)
     except ValueError:
         return RedirectResponse("/extensions?err=bad+id", status_code=303)
@@ -311,8 +328,8 @@ async def global_toggle(request: Request) -> RedirectResponse:
     """Top-bar switch: stop or start everything."""
     try:
         with conn_ctx() as conn:
-            now_paused = not views.is_globally_paused(conn)
-            views.set_global_paused(conn, now_paused)
+            now_paused = not is_globally_paused(conn)
+            set_global_paused(conn, now_paused)
     except ValueError as exc:
         return RedirectResponse(f"/?err={urllib.parse.quote(str(exc))}", status_code=303)
 
@@ -333,7 +350,7 @@ async def recon_toggle(request: Request) -> RedirectResponse:
     try:
         with conn_ctx() as conn:
             enabled = not bool(cfg.get(conn, "recon.enabled", True))
-            msg = views.set_recon_enabled(conn, enabled)
+            msg = set_recon_enabled(conn, enabled)
     except ValueError as exc:
         return RedirectResponse(f"{_back_path(request)}?err={urllib.parse.quote(str(exc))}",
                                 status_code=303)
@@ -373,7 +390,7 @@ def _pump_once() -> int:
     """One scheduling tick: refill the scan slot if it is empty."""
     with conn_ctx() as conn:
         with db.tx(conn):
-            views.pump(conn)
+            pump(conn)
         return max(1, int(cfg.get(conn, "queue.pump_seconds", 5) or 5))
 
 

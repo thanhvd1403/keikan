@@ -28,8 +28,8 @@ from ..agent import Tools
 from ..agent import loop as agent_loop
 from ..events import log_event
 from ..llm import BudgetStop, LLM, LLMError
+from ..overview import overview
 from ..queue import parse_repo
-from ..web import views
 from . import github
 from .mcp import McpClient, McpError
 
@@ -153,7 +153,7 @@ def _finish(conn: sqlite3.Connection, run_id: int, started: float, state: dict, 
 
 # ---------------------------------------------------------------- context
 def _snapshot(conn: sqlite3.Connection) -> dict:
-    counts = views.overview(conn)
+    counts = overview(conn)
     def rows(lane: str) -> list[dict]:
         return [
             {"repo": f"{r['owner']}/{r['repo']}", "score": round(float(r["score"] or 0), 2),

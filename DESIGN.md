@@ -90,6 +90,9 @@ Rules that keep it safe:
     fsutil.py               # deletion that survives read-only trees
     status.py               # "is it working?" for the dashboard and `doctor`
     events.py               # the one writer for the events table
+    overview.py             # headline counts, shared by the dashboard and recon
+    settings.py             # /config rows + the validated write path
+    extensions.py           # skill/tool/mcp rows and the enable switch
     notify.py               # outbox → Telegram / ntfy, summary only
     seed.py                 # demo data for the dashboard
     llm/
@@ -122,7 +125,7 @@ Rules that keep it safe:
       rules/*.yml
     web/
       app.py                # Starlette routes
-      views.py              # read models, config + extension editors
+      queries.py            # read models for the templates
       render.py             # Jinja filters
       templates/ static/
   ops/

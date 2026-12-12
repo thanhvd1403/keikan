@@ -48,7 +48,9 @@ def files(folder: str) -> list[pathlib.Path]:
     return sorted((ROOT / folder).rglob("*.py"))
 
 
-DOMAIN = files("queue") + files("worker") + files("sandbox") + [ROOT / "events.py"]
+DOMAIN = (files("queue") + files("worker") + files("sandbox") + files("recon")
+          + [ROOT / "events.py", ROOT / "overview.py", ROOT / "settings.py",
+             ROOT / "extensions.py"])
 for path in DOMAIN:
     imports = resolved(path)
     check(f"{path.relative_to(ROOT).as_posix()} does not import keikan.web",

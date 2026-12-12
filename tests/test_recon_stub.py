@@ -10,7 +10,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from keikan import config as cfg, db  # noqa: E402
 from keikan.llm import Reply, ToolCall  # noqa: E402
 from keikan.recon import agent as recon  # noqa: E402
-from keikan.web import views  # noqa: E402
+from keikan.settings import set_config  # noqa: E402
 
 if os.environ.get("KEIKAN_TEST_NETWORK") != "1":
     print("SKIP: live GitHub search; set KEIKAN_TEST_NETWORK=1 to run")
@@ -92,19 +92,19 @@ assert "Operator steering" in SEEN[0], "steering section missing"
 assert STEERING in SEEN[0], "operator text not appended verbatim"
 assert SEEN[0].index("Operator steering") > SEEN[0].index("keikan's recon agent")
 # clearing the field must fall back to the stock prompt, not leave an empty section
-views.set_config(conn, "recon.instructions", "", text=True)
+set_config(conn, "recon.instructions", "", text=True)
 assert cfg.get(conn, "recon.instructions") == ""
 assert recon.system_prompt(cfg.load(conn)) == recon.SYSTEM
 # plain text posts as text: no JSON quoting to escape
-views.set_config(conn, "recon.instructions", "- line one\n- line two", text=True)
+set_config(conn, "recon.instructions", "- line one\n- line two", text=True)
 assert cfg.get(conn, "recon.instructions") == "- line one\n- line two"
 assert "- line one\n- line two" in recon.system_prompt(cfg.load(conn))
 try:
-    views.set_config(conn, "recon.instructions", "x" * 4001, text=True)
+    set_config(conn, "recon.instructions", "x" * 4001, text=True)
     raise AssertionError("over-long text was accepted")
 except ValueError as exc:
     assert "4000" in str(exc), exc
-views.set_config(conn, "recon.instructions", "", text=True)
+set_config(conn, "recon.instructions", "", text=True)
 print("steering round-trip OK")
 
 print("\nOK")

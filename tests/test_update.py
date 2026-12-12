@@ -9,7 +9,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from keikan import config as cfg, db, update  # noqa: E402
-from keikan.web import views  # noqa: E402
+from keikan.queue import pump  # noqa: E402
 
 ok = True
 
@@ -103,7 +103,7 @@ msg = update.request(conn)
 check("request accepted", "requested" in msg, msg)
 check("request file exists", update.request_file(conn).exists())
 check("maintenance explains", "waiting" in update.maintenance(conn), update.maintenance(conn))
-check("pump refuses while requested", views.pump(conn, owner="gate") is None)
+check("pump refuses while requested", pump(conn, owner="gate") is None)
 check("nothing was claimed", conn.execute(
     "SELECT COUNT(*) FROM jobs WHERE lease_owner = 'gate'").fetchone()[0] == 0)
 check("second request is idempotent", "already" in update.request(conn))

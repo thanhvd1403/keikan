@@ -6,7 +6,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from keikan import db  # noqa: E402
-from keikan.web import views  # noqa: E402
+from keikan.web.queries import findings_list  # noqa: E402
 
 path = pathlib.Path(__file__).resolve().parents[1] / "var" / "tmp" / "sort.db"
 if path.exists():
@@ -45,7 +45,7 @@ def check(label, cond, extra=""):
 
 
 def order(**kw):
-    return [r["severity"] for r in views.findings_list(conn, triage="", **kw)]
+    return [r["severity"] for r in findings_list(conn, triage="", **kw)]
 
 
 check("by severity: critical first", order(sort="severity") == ["critical", "high", "medium", "low"],
@@ -64,21 +64,21 @@ check("two severities",
 check("comma string works too",
       order(sort="severity", severity="critical,low") == ["critical", "low"])
 check("triage list unions states",
-      [r["triage_state"] for r in views.findings_list(
+      [r["triage_state"] for r in findings_list(
           conn, triage=["reachable", "unreachable"], sort="severity")]
       == ["reachable", "unreachable", "reachable"])
 check("'open' expands to pending/uncertain/reachable (not unreachable)",
-      [r["severity"] for r in views.findings_list(conn, triage=["open"], sort="found")]
+      [r["severity"] for r in findings_list(conn, triage=["open"], sort="found")]
       == ["low", "high", "critical"])
 check("empty list means any",
-      [r["severity"] for r in views.findings_list(conn, triage=[], severity=[], sort="found")]
+      [r["severity"] for r in findings_list(conn, triage=[], severity=[], sort="found")]
       == ["medium", "low", "high", "critical"])
 check("severity + triage compose",
-      [r["path"] for r in views.findings_list(
+      [r["path"] for r in findings_list(
           conn, triage=["reachable"], severity=["critical", "low"], sort="severity")]
       == ["crit.py", "low.py"])
 
-paths = [r["path"] for r in views.findings_list(conn, triage="", sort="found")]
+paths = [r["path"] for r in findings_list(conn, triage="", sort="found")]
 check("found sort carries paths", paths[0] == "med.py", paths)
 
 print("\nRESULT:", "all checks passed" if ok else "FAILURES ABOVE")

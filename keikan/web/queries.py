@@ -1,19 +1,8 @@
-"""Read queries and settings for the dashboard.
+"""Read models for the dashboard templates.
 
-The queue lives in `keikan.queue`: `scheduler.py` owns the scan slot and
-`commands.py` owns play/pause/reorder. The worker imports that package, so it must
-not depend on this one. What stays here is the read models the templates need, the
-settings and extensions editors, and a re-export of the queue's public names so
-`web.app` keeps a single import.
-
-The dashboard never fakes work: anything requiring the worker is written to
-`commands`, and the worker updates `jobs` as it goes.
-
-Queue model (see migrations/002_queue_lanes.sql):
-  state     active | ignored | archived      lifecycle only
-  lane      user | agent                     which board
-  position  explicit order inside a lane     operator can drag
-  deferred_at                                NULL = scannable; set = paused, still a candidate
+Read-only by construction: writes live in keikan.queue (the queue), keikan.settings
+and keikan.extensions. Keeping the queries here means a page can be changed without
+touching the scheduler.
 """
 
 from __future__ import annotations
@@ -23,35 +12,9 @@ import sqlite3
 import time
 
 from .. import config as cfg
-from .. import config_docs, db
-from ..events import log_event
-from ..queue import (
-    add_target,
-    enqueue_job,
-    is_globally_paused,
-    move,
-    pause_target,
-    play_target,
-    pump,
-    reorder,
-    set_deferred,
-    set_global_paused,
-    set_ignored,
-    set_lane,
-    set_recon_enabled,
-)
-from ..queue.model import UNFINISHED_JOB_STATES, eligible_targets, running_target_id
-
-# The queue moved out of this module; web.app and the suites still import these names
-# through `views`, so list them as intentional re-exports.
-__all__ = [
-    "add_target", "enqueue_job", "is_globally_paused", "move",
-    "pause_target", "play_target", "pump", "reorder", "set_deferred",
-    "set_global_paused", "set_ignored", "set_lane", "set_recon_enabled",
-]
+from ..queue.model import eligible_targets, running_target_id
 
 
-# Columns every queue row needs, so the template never does a count per row.
 _TARGET_COLUMNS = """
   t.*,
   (SELECT COUNT(*) FROM jobs j WHERE j.target_id = t.id) AS job_count,
@@ -92,39 +55,18 @@ _TARGET_COLUMNS = """
 """
 
 
-# ---------------------------------------------------------------- helpers
+OPEN_STATES = ("pending", "uncertain", "reachable")
+
+
+SORTS = {
+    # order key -> ORDER BY. Whitelisted, never interpolated from user input.
+    "severity": "sev_rank, f.created_at DESC, f.id DESC",
+    "found": "f.created_at DESC, sev_rank, f.id DESC",
+}
+
+
 def now_ms() -> int:
     return int(time.time() * 1000)
-
-
-# ---------------------------------------------------------------- reads
-def overview(conn: sqlite3.Connection) -> dict:
-    row = conn.execute(
-        """
-        SELECT
-          (SELECT COUNT(*) FROM targets WHERE state = 'active')                    AS targets,
-          (SELECT COUNT(*) FROM targets WHERE state = 'active'
-             AND deferred_at IS NULL)                                              AS scannable,
-          (SELECT COUNT(*) FROM targets WHERE state = 'active'
-             AND deferred_at IS NOT NULL)                                          AS deferred,
-          (SELECT COUNT(*) FROM targets WHERE state = 'ignored')                   AS removed,
-          (SELECT COUNT(*) FROM targets WHERE state = 'active' AND lane = 'user'
-             AND deferred_at IS NULL)                                              AS user_lane,
-          (SELECT COUNT(*) FROM targets WHERE state = 'active' AND lane = 'agent'
-             AND deferred_at IS NULL)                                              AS agent_lane,
-          (SELECT COUNT(*) FROM jobs
-             WHERE state NOT IN ('done','failed','cancelled'))                     AS jobs_open,
-          (SELECT COUNT(*) FROM jobs WHERE state = 'done')                         AS jobs_done,
-          (SELECT COUNT(*) FROM findings
-             WHERE triage_state IN ('pending','uncertain','reachable'))            AS findings_open,
-          (SELECT COUNT(*) FROM findings WHERE triage_state = 'reachable')         AS findings_reachable,
-          (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM llm_calls
-             WHERE created_at >= unixepoch('now','start of day') * 1000)           AS tokens_today,
-          (SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls
-             WHERE created_at >= unixepoch('now','start of day') * 1000)           AS cost_today
-        """
-    ).fetchone()
-    return dict(row)
 
 
 def board(conn: sqlite3.Connection, lane: str, limit: int = 300) -> list[sqlite3.Row]:
@@ -322,15 +264,6 @@ def target_detail(conn: sqlite3.Connection, target_id: int) -> dict | None:
             "queue_number": queue_number(conn, target)}
 
 
-OPEN_STATES = ("pending", "uncertain", "reachable")
-
-SORTS = {
-    # order key -> ORDER BY. Whitelisted, never interpolated from user input.
-    "severity": "sev_rank, f.created_at DESC, f.id DESC",
-    "found": "f.created_at DESC, sev_rank, f.id DESC",
-}
-
-
 def _as_list(value: str | list[str] | tuple[str, ...] | None) -> list[str]:
     """One filter value or many; comma lists are accepted for hand-written URLs."""
     if value is None:
@@ -448,19 +381,6 @@ def token_report(conn: sqlite3.Connection) -> dict:
             "windows": windows, "by_job": by_job}
 
 
-def config_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute("SELECT * FROM config ORDER BY key").fetchall()
-
-
-def config_sections(conn: sqlite3.Connection) -> list[dict]:
-    """Config rows grouped by area, each with its one-line description."""
-    return config_docs.sections(config_rows(conn))
-
-
-def extension_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute("SELECT * FROM extensions ORDER BY kind, name").fetchall()
-
-
 def recent_events(conn: sqlite3.Connection, limit: int = 25) -> list[sqlite3.Row]:
     return conn.execute("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
 
@@ -525,61 +445,3 @@ def logs_for_target(conn: sqlite3.Connection, target_id: int, limit: int = 150) 
 
     rows.sort(key=lambda row: row["at"], reverse=True)
     return rows[:limit]
-
-
-# ---------------------------------------------------------------- settings
-def set_config(conn: sqlite3.Connection, key: str, raw: str, actor: str = "user",
-               text: bool = False) -> None:
-    if text:
-        # Free-text keys are stored as JSON strings so the table stays uniform, but the
-        # editor sends them as the text the operator typed.
-        value = raw.strip()
-        if len(value) > 4000:
-            raise ValueError("this field is limited to 4000 characters")
-    else:
-        try:
-            value = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"not valid JSON: {exc.msg}") from exc
-    if key == "triage.budget_per_target":
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError("triage.budget_per_target must be a whole number (0 = unlimited)")
-    cfg.set_value(conn, key, value, actor=actor)
-    with db.tx(conn):
-        if key == "triage.budget_per_target":
-            # The cap is copied onto a job when it is scheduled. Applying a new one only
-            # to future jobs would leave a day of already-queued scans unlimited, which is
-            # the opposite of what setting a limit means.
-            marks = ",".join("?" * len(UNFINISHED_JOB_STATES))
-            conn.execute(
-                f"UPDATE jobs SET token_budget = ? WHERE state IN ({marks})",
-                (value, *UNFINISHED_JOB_STATES),
-            )
-        log_event(conn, "config.set", actor, {"key": key, "value": value})
-
-
-def add_extension(conn: sqlite3.Connection, kind: str, name: str, spec: str,
-                  actor: str = "user") -> None:
-    if kind not in ("skill", "tool", "mcp"):
-        raise ValueError("kind must be skill, tool or mcp")
-    if not name.strip():
-        raise ValueError("name is required")
-    try:
-        parsed = json.loads(spec)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"spec is not valid JSON: {exc.msg}") from exc
-    with db.tx(conn):
-        conn.execute(
-            """
-            INSERT INTO extensions (kind, name, spec) VALUES (?, ?, ?)
-            ON CONFLICT(kind, name) DO UPDATE SET spec = excluded.spec
-            """,
-            (kind, name.strip(), json.dumps(parsed)),
-        )
-        log_event(conn, "extension.added", actor, {"kind": kind, "name": name})
-
-
-def toggle_extension(conn: sqlite3.Connection, ext_id: int, actor: str = "user") -> None:
-    with db.tx(conn):
-        conn.execute("UPDATE extensions SET enabled = 1 - enabled WHERE id = ?", (ext_id,))
-        log_event(conn, "extension.toggled", actor, {"id": ext_id})

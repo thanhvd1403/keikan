@@ -7,7 +7,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from keikan import config as cfg, db, status  # noqa: E402
-from keikan.web import views  # noqa: E402
+from keikan.queue import pump  # noqa: E402
 from keikan.worker import runner  # noqa: E402
 
 conn = db.connect()
@@ -47,7 +47,7 @@ reset(limit=0.10, spent=0.25)
 block = status.scan_block(conn)
 check("scan_block explains the window", "5-hour" in block and "spend limit" in block, block)
 check("llm_block agrees", status.llm_block(conn) == block)
-check("the pump refuses to start", views.pump(conn, owner="gate-test") is None)
+check("the pump refuses to start", pump(conn, owner="gate-test") is None)
 check("nothing was claimed by it", conn.execute(
     "SELECT COUNT(*) FROM jobs WHERE lease_owner = 'gate-test'").fetchone()[0] == 0)
 check("recon is not due", not runner.recon_due(conn))
@@ -67,7 +67,7 @@ reset()
 del os.environ["OPENCODE_API_KEY"]
 block = status.scan_block(conn)
 check("scan_block names the key", "API key" in block or "key" in block, block)
-check("the pump refuses", views.pump(conn, owner="gate-test") is None)
+check("the pump refuses", pump(conn, owner="gate-test") is None)
 os.environ["OPENCODE_API_KEY"] = "sk-test-not-used"
 
 print("T6 a parked job keeps its place and its attempt count")
