@@ -7,6 +7,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from keikan import config as cfg, db, sandbox  # noqa: E402
+from keikan.sandbox.rootfs import copy_rootfs  # noqa: E402
 
 ok = True
 
@@ -45,7 +46,7 @@ base = tmp / "base"
 (base / "bin").mkdir(parents=True)
 dest = tmp / "copy"
 try:
-    sandbox._copy_rootfs(conn, base, dest)
+    copy_rootfs(conn, base, dest)
     check("SandboxError raised", False, "no exception")
 except sandbox.SandboxError as exc:
     check("SandboxError raised", True, str(exc))
