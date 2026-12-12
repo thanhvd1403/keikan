@@ -1,6 +1,6 @@
 """The worker: adopts the job the scheduler chose, then runs it stage by stage.
 
-There is exactly one scheduler and it is `views.pump()`. The worker does not choose
+There is exactly one scheduler and it is `pump()`. The worker does not choose
 work; it *adopts* a `claimed` job (same lease, new owner) and, if nothing is claimed,
 calls the pump itself so the queue still moves when the web process is down. Both
 paths are safe because the pump is a single transaction and the lease owner is the
@@ -25,7 +25,8 @@ import sqlite3
 import time
 
 from .. import __version__, buildinfo, config as cfg, db, notify, sandbox, status, update
-from ..web import views
+from ..events import log_event
+from ..queue import is_globally_paused, pump
 from . import fetch, scanners, triage
 
 log = logging.getLogger("keikan.worker")
@@ -134,7 +135,7 @@ def _budget_park(conn: sqlite3.Connection, report: dict, job_id: int, reason: st
     _park(conn, job_id)
     conn.execute("UPDATE jobs SET last_error = ? WHERE id = ?",
                  (f"budget: {reason}"[:500], job_id))
-    views.log_event(conn, "job.budget", "worker",
+    log_event(conn, "job.budget", "worker",
                     {"job_id": job_id, "reason": reason[:300]}, level="warn", job_id=job_id)
     conn.commit()
     log.info("job %s handed back: %s", job_id, reason)
@@ -228,7 +229,7 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
             "WHERE id = ?",
             (summary[:4000] or None, job_id),
         )
-        views.log_event(conn, "job.done", "worker", {
+        log_event(conn, "job.done", "worker", {
             "job_id": job_id, "target_id": target["id"], "commit": snapshot.sha[:12],
             "candidates": len(candidates), "reachable": reachable,
             "seconds": int(time.time() - started),
@@ -243,7 +244,7 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
 
     except Aborted as exc:
         _park(conn, job_id)
-        views.log_event(conn, "job.park", "worker",
+        log_event(conn, "job.park", "worker",
                         {"job_id": job_id, "reason": str(exc)}, job_id=job_id)
         conn.commit()
         log.info("job %s parked: %s", job_id, exc)
@@ -267,7 +268,7 @@ def _duplicate(conn: sqlite3.Connection, job, target, snapshot) -> dict:
         "                last_error = ? WHERE id = ?",
         (f"duplicate commit {snapshot.sha[:12]}: already scanned", job["id"]),
     )
-    views.log_event(conn, "job.duplicate", "worker",
+    log_event(conn, "job.duplicate", "worker",
                     {"job_id": job["id"], "target_id": target["id"],
                      "commit": snapshot.sha[:12]}, job_id=job["id"])
     conn.commit()
@@ -302,7 +303,7 @@ def _fail(conn: sqlite3.Connection, job_id: int, target, exc: Exception) -> dict
         # with its job history intact, so "why did this fail" is answerable later.
         conn.execute("UPDATE targets SET deferred_at = unixepoch()*1000 WHERE id = ?",
                      (target["id"],))
-        views.log_event(conn, "job.failed", "worker",
+        log_event(conn, "job.failed", "worker",
                         {"job_id": job_id, "target_id": target["id"], "attempts": attempts,
                          "error": error[:500], "deferred": True}, level="error", job_id=job_id)
         notify.job_failed(conn, job, target, error)
@@ -317,7 +318,7 @@ def _fail(conn: sqlite3.Connection, job_id: int, target, exc: Exception) -> dict
             "                stage_started_at = NULL WHERE id = ?",
             (attempts, error[:1000], delay * 60_000, job_id),
         )
-        views.log_event(conn, "job.retry", "worker",
+        log_event(conn, "job.retry", "worker",
                         {"job_id": job_id, "attempts": attempts, "in_minutes": delay,
                          "error": error[:300]}, level="warn", job_id=job_id)
         state = f"retry in {delay}m"
@@ -351,7 +352,7 @@ def recon_due(conn: sqlite3.Connection) -> bool:
     if not bool(cfg.get(conn, "recon.enabled", True)):
         return False
     # Discovery is LLM work and obeys both switches: the global pause and the budget.
-    if views.is_globally_paused(conn) or status.llm_block(conn):
+    if is_globally_paused(conn) or status.llm_block(conn):
         return False
     interval = int(cfg.get(conn, "recon.interval_minutes", 240) or 240) * 60_000
     row = conn.execute("SELECT MAX(started_at) AS last FROM recon_runs").fetchone()
@@ -439,7 +440,7 @@ def main(db_path: str | None = None, once: bool = False) -> int:
             job_id = take(conn, wid)
             if job_id is None:
                 with db.tx(conn):
-                    views.pump(conn, owner=wid)
+                    pump(conn, owner=wid)
                 job_id = take(conn, wid)
             if job_id is not None:
                 run_job(conn, wid, job_id)

@@ -11,6 +11,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 os.environ["OPENCODE_API_KEY"] = "sk-test-not-used"
 
 from keikan import db  # noqa: E402
+from keikan.queue.model import slot_holder  # noqa: E402
 from keikan.web import views  # noqa: E402
 
 conn = db.connect(pathlib.Path(__file__).resolve().parents[1] / "var" / "tmp" / "handover.db")
@@ -42,7 +43,7 @@ conn.commit()
 
 
 def runner():
-    row = views._slot_holder(conn)
+    row = slot_holder(conn)
     return row["target_id"] if row else None
 
 

@@ -79,7 +79,7 @@ def cmd_recon(args: argparse.Namespace) -> int:
 def cmd_scan(args: argparse.Namespace) -> int:
     """Run one target through the pipeline right now, bypassing the queue order."""
     from . import config as cfg
-    from .web import views
+    from .queue import ensure_job
     from .worker import runner
 
     _prepare(args.db)
@@ -93,7 +93,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
             return 1
         budget = int(cfg.get(conn, "triage.budget_per_target", 0) or 0)
         with db.tx(conn):
-            job_id = views._ensure_job(conn, args.target, budget)
+            job_id = ensure_job(conn, args.target, budget)
             conn.execute(
                 "UPDATE jobs SET state = 'claimed', paused_at = NULL, paused_by = NULL, "
                 "                lease_owner = ?, lease_expires_at = unixepoch()*1000 + ?, "

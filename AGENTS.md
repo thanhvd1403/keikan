@@ -10,9 +10,10 @@ code.
 
 ## Read before you change these
 
-- **Queue** (`keikan/web/views.py`: `pump`, `enforce_priority`, `hold_runner_if_buried`,
-  `play_target`, `pause_target`) — the runner is always the top row, play preempts, pause
-  parks at `#1`, and a global pause is the only "nothing running". Read DESIGN.md §Queue.
+- **Queue** (`keikan/queue/`: `scheduler.py` owns `pump`, `enforce_priority`,
+  `hold_runner_if_buried`; `commands.py` owns play/pause/reorder) — the runner is always
+  the top row, play preempts, pause parks at `#1`, and a global pause is the only
+  "nothing running". Read DESIGN.md §Queue.
 - **Budget** (`keikan/llm/`, `keikan/worker/runner.py`) — a dollar-window stop halts
   everything: recon, the current job, and deterministic scans. Not just LLM calls.
 - **Sandbox** (`keikan/sandbox/`) — bwrap with a per-job rootfs copy. Never set

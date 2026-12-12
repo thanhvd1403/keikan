@@ -26,7 +26,9 @@ from .. import config as cfg
 from .. import db, notify
 from ..agent import Tools
 from ..agent import loop as agent_loop
+from ..events import log_event
 from ..llm import BudgetStop, LLM, LLMError
+from ..queue import parse_repo
 from ..web import views
 from . import github
 from .mcp import McpClient, McpError
@@ -113,7 +115,7 @@ def run(conn: sqlite3.Connection, worker: str | None = None) -> dict:
                 error=result.error if result.stopped in ("error", "cancelled") else "")
         if state["added"]:
             notify.recon_added(conn, state["added"], result.summary)
-            views.log_event(conn, "recon.added", "agent",
+            log_event(conn, "recon.added", "agent",
                             {"count": len(state["added"]), "repos": state["added"]})
         conn.commit()
         return {"added": state["added"], "steps": result.steps,
@@ -289,7 +291,7 @@ def _register(conn: sqlite3.Connection, tools: Tools, llm: LLM, state: dict,
         if len(state["added"]) >= max_added:
             return json.dumps({"error": f"recon.max_added={max_added} reached for this run"})
         try:
-            host, owner, name, url = views.parse_repo(repo)
+            host, owner, name, url = parse_repo(repo)
         except ValueError as exc:
             return json.dumps({"error": str(exc)})
         if host != "github.com":
@@ -321,7 +323,7 @@ def _register(conn: sqlite3.Connection, tools: Tools, llm: LLM, state: dict,
                 (host, owner, name, url, position, score, json.dumps(signal),
                  args.get("language"), args.get("stars"), args.get("size_kb"), None),
             )
-            views.log_event(conn, "recon.target", "agent",
+            log_event(conn, "recon.target", "agent",
                             {"repo": f"{owner}/{name}", "reason": reason, "score": score})
         state["added"].append(f"{owner}/{name}")
         return json.dumps({"added": f"{owner}/{name}", "position": position,

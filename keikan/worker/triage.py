@@ -20,6 +20,7 @@ import logging
 import sqlite3
 
 from .. import config as cfg
+from ..events import log_event
 from .. import sandbox
 from ..agent import Tools, Workspace, register
 from ..agent import loop as agent_loop
@@ -259,11 +260,9 @@ def _add_finding_tools(conn: sqlite3.Connection, tools: Tools, job, target,
             """,
             (finding_id, llm.model, verdict, confidence, reason, evidence_json),
         )
-        conn.execute(
-            "INSERT INTO events (kind, actor, job_id, data) VALUES ('finding.triage', 'agent', ?, ?)",
-            (job["id"], json.dumps({"finding_id": finding_id, "verdict": verdict,
-                                    "fingerprint": fp})),
-        )
+        log_event(conn, "finding.triage", "agent",
+                  {"finding_id": finding_id, "verdict": verdict, "fingerprint": fp},
+                  job_id=job["id"])
         return json.dumps({"saved": finding_id, "verdict": verdict,
                            "reachable_so_far": stats["reachable"]})
 

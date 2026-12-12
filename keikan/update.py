@@ -26,6 +26,7 @@ import sys
 import time
 
 from . import config as cfg, db
+from .events import log_event
 
 log = logging.getLogger("keikan.update")
 
@@ -63,10 +64,7 @@ def _write(conn: sqlite3.Connection, **fields) -> None:
 
 
 def _event(conn: sqlite3.Connection, kind: str, data: dict, level: str = "info") -> None:
-    """Local import: views imports this module for the pump gate."""
-    from .web import views
-
-    views.log_event(conn, kind, "update", data, level=level)
+    log_event(conn, kind, "update", data, level=level)
 
 
 def _state_dir(conn: sqlite3.Connection) -> pathlib.Path:

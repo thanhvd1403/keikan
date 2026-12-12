@@ -63,8 +63,8 @@ Rules that keep it safe:
 - **One writer per table.** The worker owns `jobs`/`scan_runs`/`findings`; the web owns
   `commands`/`config`. The worker also writes `notifications` through the notifier
   helpers. Nothing else writes across owners.
-- **One scheduler, one executor.** `views.pump()` (in the web process, every 5 s) is the
-  only thing that decides what runs. It claims the head of the queue with
+- **One scheduler, one executor.** `queue.pump()` (called by the web process every 5 s) is
+  the only thing that decides what runs. It claims the head of the queue with
   `lease_owner='pump'`. The worker **adopts** a `claimed` job by rewriting the owner, so
   there are never two schedulers disagreeing. If the web process is down, the worker
   calls the same `pump()` itself with its own owner — same transaction, same invariants.
@@ -89,6 +89,7 @@ Rules that keep it safe:
     proc.py                 # bounded subprocess: timeout, kill tree, capped capture
     fsutil.py               # deletion that survives read-only trees
     status.py               # "is it working?" for the dashboard and `doctor`
+    events.py               # the one writer for the events table
     notify.py               # outbox → Telegram / ntfy, summary only
     seed.py                 # demo data for the dashboard
     llm/
@@ -96,6 +97,10 @@ Rules that keep it safe:
     agent/
       loop.py               # tool-calling loop with step/time limits
       tools.py              # read / grep / write / edit / bash + path contract
+    queue/
+      model.py              # vocabulary, eligibility and slot reads
+      scheduler.py          # pump, preemption, leases, ensure_job
+      commands.py           # play/pause/reorder/add, global pause, recon switch
     worker/
       runner.py             # adopt → fetch → scan → triage → report; leases, retries
       fetch.py              # ls-remote sha, tarball, safe extract, LRU cache
@@ -108,6 +113,8 @@ Rules that keep it safe:
       buckets.py            # persistent token buckets
     sandbox/
       __init__.py           # env lifecycle, run_bash / run_scanner, sweep
+      base.py               # SandboxError, shared without an import cycle
+      rootfs.py             # per-job copy of the base tree (the disk-risk code)
       bwrap.py              # argv builders (pure, testable)
       local.py              # dev-only, refuses unless explicitly enabled
     rules/
@@ -115,7 +122,7 @@ Rules that keep it safe:
       rules/*.yml
     web/
       app.py                # Starlette routes
-      views.py              # queries + the scheduler (pump)
+      views.py              # read models, config + extension editors
       render.py             # Jinja filters
       templates/ static/
   ops/
