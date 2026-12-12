@@ -45,6 +45,7 @@ python -m keikan worker --once
 | `keikan scan <id>` | scan one target now, bypassing queue order |
 | `keikan doctor` | worker, LLM, scanners, sandbox, disk |
 | `keikan seed-demo` | disposable demo data |
+| `python tests/run.py` | the suite: each test gets its own throwaway database |
 
 ## How a scan runs
 

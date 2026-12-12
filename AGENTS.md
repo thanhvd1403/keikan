@@ -48,11 +48,18 @@ python -m pyflakes keikan
 python -m keikan doctor
 ```
 
-Ad-hoc suites live in `var/tmp/test_*.py` on the dev box (gitignored). Run the ones that
-exist; a change to the queue, worker or update path should at least run
-`test_full_job.py`, `test_handover.py`, `test_budget_gate.py` and `test_update.py`.
-A change is not done because it imports — start the app, click the affected page, and
-show the output.
+The suite lives in `tests/` and runs each script against its own database:
+
+```bash
+python tests/run.py             # all of them
+python tests/run.py queue       # only names containing "queue"
+```
+
+A change to the queue, worker or update path should at least pass `test_full_job`,
+`test_handover`, `test_budget_gate`, `test_paths` and `test_update`. Three suites skip
+themselves when their prerequisite is absent: `test_header` needs `KEIKAN_WEB_URL` for a
+running dashboard, and `test_recon_*` need `KEIKAN_TEST_NETWORK=1`. A change is not done
+because it imports — start the app, click the affected page, and show the output.
 
 ## Skills
 
