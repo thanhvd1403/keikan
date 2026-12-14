@@ -71,12 +71,12 @@ a:hover { text-decoration: underline; }
 .topbar nav a:hover { color: var(--fg); background: var(--panel); text-decoration: none; }
 .topbar nav a.active { color: var(--fg); background: var(--panel-2); border-bottom-color: var(--mauve); }
 
-.global-switch { margin-left: auto; order: 2; }
+.global-switch { margin-left: auto; order: 2; display: flex; gap: 6px; }
+.global-switch form { display: flex; }
 .global-switch button {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 5px 10px; font-size: 10.5px; letter-spacing: .07em; text-transform: uppercase;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 32px; height: 30px; padding: 0;
 }
-.global-switch button span { font-family: var(--mono); }
 .global-switch button.is-running {
   color: var(--green);
   border-color: color-mix(in srgb, var(--green) 42%, transparent);
@@ -584,7 +584,7 @@ td.bad { color: var(--red); }
   }
   .topbar nav::-webkit-scrollbar { display: none; }
   .topbar nav a { white-space: nowrap; padding: 5px 9px; }
-  .global-switch button { padding: 5px 8px; }
+  .global-switch button { width: 34px; height: 34px; padding: 0; }
 
   .cards { grid-template-columns: repeat(2, 1fr); gap: 9px; }
   .card { padding: 11px 12px; }

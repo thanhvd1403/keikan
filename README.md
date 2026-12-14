@@ -197,8 +197,9 @@ with no unit file involved. Undo with `tailscale serve --http=80 off`.
 
 1. Open the dashboard (`http://<node>.<tailnet>.ts.net/` — the MagicDNS name, not the
    tailnet IP — or `http://127.0.0.1:8765` over the tunnel).
-   The switch reads **SCANNER RUNNING**. If it reads **LLM STOPPED**, hover it — the
-   tooltip names the missing key or the spent window.
+   The top bar has two icon switches: **radar** is the recon agent, **file + magnifier**
+   is the scan queue. Green is running, red is stopped, yellow means the LLM block stops
+   it — hover for the reason (missing key or spent window).
 2. **Config → LLM**: set `llm.limit_5h_usd`, `llm.limit_daily_usd`, `llm.limit_weekly_usd`
    to what you are willing to spend (a sane start is `0.5 / 1 / 2`; `0` means unlimited,
    and hitting one stops the whole pipeline rather than producing untriageable scans).
@@ -277,7 +278,7 @@ and tracked in `schema_meta`.
 
 | Page | State |
 |---|---|
-| Overview | counts, both lanes, runtime strip (worker / LLM / ast-grep / sandbox / disk / recon switch), event feed |
+| Overview | counts, both lanes, runtime strip (worker / LLM / ast-grep / sandbox / disk), event feed |
 | Queue | two boards, drag or arrow reorder, icon actions, deferred and removed collapsed below |
 | Target | jobs, findings, recon signals, one timeline of scan + LLM + shell activity |
 | Findings | filter by triage / severity / capability |
@@ -309,7 +310,8 @@ and let other people use it over a network, they are entitled to your modified s
 
 The bundled ast-grep rules under `keikan/rules/` are original to this project and carry the
 same licence. Third-party components keep their own: ast-grep (MIT), Starlette (BSD-3),
-uvicorn (BSD-3), Jinja2 (BSD-3), httpx (BSD-3), SQLite (public domain).
+uvicorn (BSD-3), Jinja2 (BSD-3), httpx (BSD-3), SQLite (public domain), Feather (MIT) and
+Lucide (ISC) for the dashboard icons.
 
 `.opencode/skills/` vendors [Agent Skills](https://github.com/addyosmani/agent-skills) by
 Addy Osmani (MIT) as process guides for coding agents. They are documentation, not part of

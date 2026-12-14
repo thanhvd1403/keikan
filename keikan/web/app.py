@@ -63,8 +63,11 @@ def html(name: str, status: int = 200, **ctx) -> HTMLResponse:
         # top bar so "running" never claims work that the pump will refuse.
         blocked = statusmod.scan_block(conn)
         update_info = update.load(conn)
+        # The top bar's second switch is recon-only; it must be on every page, so it
+        # is read here rather than taking the dashboard's `conf` for granted.
+        recon_on = bool(cfg.get(conn, "recon.enabled", True))
     body = render(name, build=buildinfo.current(), global_paused=paused,
-                  llm_block=blocked, update=update_info, **ctx)
+                  llm_block=blocked, recon_enabled=recon_on, update=update_info, **ctx)
     return HTMLResponse(body, status_code=status)
 
 
