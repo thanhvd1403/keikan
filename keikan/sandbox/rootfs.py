@@ -115,12 +115,31 @@ def _copy_tree(src: pathlib.Path, dst: pathlib.Path) -> None:
                 _copy_file(str(file_src), str(file_dst))
 
 
+def _prune_special(root: pathlib.Path) -> None:
+    """`cp -a` preserves fifos/sockets; the sandbox tree must only hold files/links/dirs."""
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for name in filenames:
+            path = pathlib.Path(dirpath) / name
+            try:
+                mode = os.lstat(path).st_mode
+            except OSError:
+                continue
+            if stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+                continue
+            log.warning("rootfs copy: removing special file %s (mode %o)", path, mode)
+            try:
+                path.unlink()
+            except OSError as exc:
+                log.warning("rootfs copy: cannot remove %s (%s)", path, exc)
+
+
 def _copy_entry(src: pathlib.Path, dst: pathlib.Path, use_cp: bool) -> None:
     """Copy one top-level entry, falling back to a filtered tree copy on failure."""
     if use_cp:
         res = run(["cp", "-a", "--reflink=auto", str(src), str(dst.parent)],
                   timeout_s=300, max_output_bytes=8192)
         if res.ok:
+            _prune_special(dst)
             return
         log.warning("rootfs copy: cp -a failed for %s (%s); copying it entry by entry",
                     src.name, res.summary())
