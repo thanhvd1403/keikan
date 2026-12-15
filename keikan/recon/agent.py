@@ -100,7 +100,10 @@ def system_prompt(conf: dict) -> str:
     return f"{SYSTEM}{STEERING}\n\n{extra}"
 
 
-def run(conn: sqlite3.Connection, worker: str | None = None) -> dict:
+def run(conn: sqlite3.Connection, worker: str | None = None, *,
+        force: bool = False) -> dict:
+    """Run one recon pass. ``force=True`` is the operator's `recon now`: it ignores
+    ``recon.enabled`` for this single pass, so the radar switch can stay off."""
     started = time.time()
     conf = cfg.load(conn)
     model = str(conf.get("recon.model") or conf.get("llm.model") or "")
@@ -128,8 +131,10 @@ def run(conn: sqlite3.Connection, worker: str | None = None) -> dict:
             finish_tool="finish",
             # The operator's recon switch is live: flipping it stops the pass at the
             # next step boundary, without waiting for the interval to come round.
-            should_stop=lambda: (None if bool(cfg.get(conn, "recon.enabled", True))
-                                 else "recon stopped by the operator"),
+            # An explicit `recon now` (force=True) is allowed while the switch is off.
+            should_stop=None if force else (
+                lambda: (None if bool(cfg.get(conn, "recon.enabled", True))
+                         else "recon stopped by the operator")),
         )
         _finish(conn, run_id, started, state, summary=result.summary,
                 error=result.error if result.stopped in ("error", "cancelled") else "")

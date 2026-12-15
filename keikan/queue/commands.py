@@ -264,11 +264,11 @@ def request_recon_now(conn: sqlite3.Connection, actor: str = "user") -> str:
     """Ask the worker to run one recon pass now and reset the 4-hour timer.
 
     The dashboard never runs the LLM itself: the request lands in `commands` and the
-    worker picks it up before the next scan. The actual run writes recon_runs.started_at,
-    which is the timer recon_due() reads, so the next automatic pass is 4 hours later.
+    worker picks it up before the next scan. This is an explicit operator request, so
+    it runs even while the automatic recon switch (`recon.enabled`) is off; only a
+    missing/spent LLM blocks it. The actual run writes recon_runs.started_at, which is
+    the timer recon_due() reads, so the next automatic pass is 4 hours later.
     """
-    if not bool(cfg.get(conn, "recon.enabled", True)):
-        raise ValueError("recon is off - enable it with the radar switch first")
     block = status.llm_block(conn)
     if block:
         raise ValueError(block)

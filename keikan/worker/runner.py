@@ -39,11 +39,11 @@ def recon_due(conn: sqlite3.Connection) -> bool:
     return not row["last"] or row["last"] < time.time() * 1000 - interval
 
 
-def _recon(conn: sqlite3.Connection, wid: str) -> dict:
+def _recon(conn: sqlite3.Connection, wid: str, force: bool = False) -> dict:
     from ..recon import agent as recon_agent
 
     try:
-        summary = recon_agent.run(conn, worker=wid)
+        summary = recon_agent.run(conn, worker=wid, force=force)
         log.info("recon: %s", summary)
         return summary if isinstance(summary, dict) else {}
     except Exception as exc:  # noqa: BLE001
@@ -72,11 +72,10 @@ def service_commands(conn: sqlite3.Connection, wid: str) -> bool:
     row = _take_command(conn)
     if row is None:
         return False
-    if not bool(cfg.get(conn, "recon.enabled", True)):
-        result: dict = {"error": "recon is off (recon.enabled=false)"}
-    else:
-        block = status.llm_block(conn)
-        result = {"error": block} if block else _recon(conn, wid)
+    block = status.llm_block(conn)
+    # recon_now is an explicit operator request, so it runs even while the automatic
+    # recon switch (recon.enabled) is off; only a blocked LLM stops it.
+    result: dict = {"error": block} if block else _recon(conn, wid, force=True)
     state = "failed" if result.get("error") else "done"
     conn.execute(
         "UPDATE commands SET state = ?, result = ? WHERE id = ?",

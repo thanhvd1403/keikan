@@ -133,8 +133,8 @@
   </form>
   <form class="recon-now" method="post" action="/recon/now">
     <button type="submit" class="primary"
-            {% if recon_pending or not recon_enabled or llm_block %}disabled{% endif %}
-            title="{% if recon_pending %}recon requested — waiting for the worker to finish{% elif not recon_enabled %}recon is off — enable it with the radar switch{% elif llm_block %}{{ llm_block }}{% else %}run the recon agent now; the 4-hour countdown resets when it starts{% endif %}">recon now</button>
+            {% if recon_pending or llm_block %}disabled{% endif %}
+            title="{% if recon_pending %}recon requested — waiting for the worker to finish{% elif llm_block %}{{ llm_block }}{% elif not recon_enabled %}run one recon pass now (automatic recon is off; this pass still runs and resets the 4-hour countdown){% else %}run the recon agent now; the 4-hour countdown resets when it starts{% endif %}">recon now</button>
   </form>
 </div>
 

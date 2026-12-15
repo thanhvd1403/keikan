@@ -822,10 +822,11 @@ source, cap and detail.
 web process never runs the agent itself: it inserts a `commands` row
 (`kind='recon_now'`, state `new`), or reports that one is already pending. The worker
 drains that command before claiming its next scan, runs one recon pass, and marks the
-command `done`/`failed` with the result. The pass writes a new `recon_runs.started_at`,
-which is what `recon_due()` reads, so the 4-hour countdown restarts from the requested
-run. The button is disabled while a request is pending, recon is off, or the LLM is
-blocked.
+command `done`/`failed` with the result. The pass is forced: it runs even while
+`recon.enabled` is off (the radar switch still governs scheduled passes only) and
+writes a new `recon_runs.started_at`, which is what `recon_due()` reads, so the 4-hour
+countdown restarts from the requested run. The button is disabled while a request is
+pending or the LLM is blocked.
 
 **Operator steering.** `recon.instructions` is free text, edited as plain text on the
 config page, appended to the recon system prompt as an "Operator steering" section that
