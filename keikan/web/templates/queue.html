@@ -60,7 +60,7 @@
       {% if t.language %}<span>{{ t.language }}</span>{% endif %}
       {% if t.stars %}<span>{{ t.stars|num }} stars</span>{% endif %}
       {% if t.has_advisory %}<span class="tag warn">advisory</span>{% endif %}
-      {% if t.bounty_source %}<span class="tag">${{ t.bounty_max_usd|num if t.bounty_max_usd else 'bounty' }}</span>{% endif %}
+      {% if t.bounty_source %}<span class="tag" title="bounty programme: {{ t.bounty_source }}">bounty{% if t.bounty_max_usd %} · ${{ t.bounty_max_usd|num }}{% endif %}</span>{% endif %}
       {% if t.job_hold_at %}<span class="tag warn">paused</span>{% endif %}
       {% if blocked and blocked.get(t.id) %}
         <span class="tag state-{{ blocked[t.id] }}">{{ blocked[t.id] }}</span>
@@ -125,11 +125,18 @@
 <h1>Queue</h1>
 <p class="sub">Drag a row, or use the arrows. The running item is always on top; the agent queue feeds the prioritized queue.</p>
 
-<form class="addbar" method="post" action="/queue/add">
-  <input type="hidden" name="next" value="/queue">
-  <input type="text" name="repo" placeholder="owner/repo or URL" aria-label="Repository" required>
-  <button class="icon primary" type="submit" title="Add to the Prioritized Queue" aria-label="Add">{{ icon('plus') }}</button>
-</form>
+<div class="queue-top">
+  <form class="addbar" method="post" action="/queue/add">
+    <input type="hidden" name="next" value="/queue">
+    <input type="text" name="repo" placeholder="owner/repo or URL" aria-label="Repository" required>
+    <button class="icon primary" type="submit" title="Add to the Prioritized Queue" aria-label="Add">{{ icon('plus') }}</button>
+  </form>
+  <form class="recon-now" method="post" action="/recon/now">
+    <button type="submit" class="primary"
+            {% if recon_pending or not recon_enabled or llm_block %}disabled{% endif %}
+            title="{% if recon_pending %}recon requested — waiting for the worker to finish{% elif not recon_enabled %}recon is off — enable it with the radar switch{% elif llm_block %}{{ llm_block }}{% else %}run the recon agent now; the 4-hour countdown resets when it starts{% endif %}">recon now</button>
+  </form>
+</div>
 
 {{ board('user', user, 'Prioritized Queue',
          'Always running when it has work. The first unpaused item owns the scan slot.',

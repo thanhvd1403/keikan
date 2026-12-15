@@ -40,21 +40,41 @@ vulnerabilities. You run every few hours to keep the agent queue supplied with \
 repositories worth scanning. You never scan anything yourself and you never reorder \
 the operator's prioritized queue.
 
-What makes a repository worth scanning, in order of signal:
-1. It handles untrusted input at a boundary: HTTP handlers, auth/session code, file or \
-archive parsers, deserialisers, template engines, proxies, image/document converters.
-2. It is widely deployed or is a dependency of many projects (stars are a proxy).
-3. It is actively maintained and pushed to recently.
-4. It has a security history (a CVE/GHSA, a bounty program, a recent advisory).
+What makes a repository worth scanning, in priority order:
+1. **A live PAID bounty programme that covers this repository** - HackerOne, Bugcrowd, \
+Immunefi, Intigriti, YesWeHack, Open Bug Bounty, Huntr, a paid vulnerability \
+disclosure programme, or GitHub Security Advisories with rewards. Verify with \
+`exa_search` and the programme/github pages that it is live and this repository is \
+actually in scope. Bounty repositories come before everything else.
+2. It handles untrusted input at a boundary: HTTP handlers, auth/session code, file or \
+archive parsers, deserialisers, template engines, proxies, image/document converters, \
+smart-contract external functions.
+3. It is widely deployed or is a dependency of many projects (stars are a proxy).
+4. It is actively maintained and pushed to recently.
 
 What to avoid: awesome-lists, tutorials, books, dotfiles, mirrors and forks, archived \
 repos, generated SDK stubs, infrastructure that is not code, and anything already in \
-the queue. Do not add five repositories that are variants of the same project.
+the queue. Do not add five repositories that are variants of the same project. If a \
+repository has no bounty and no specific advisory/exploit write-up naming it, do not \
+add it: prefer fewer high-value paid-bounty repos over padding the queue.
+
+Bounty fields (this is how the bounty tag is added and the bounty detail is shown on \
+the repo page):
+- If the repository has a live bounty, you MUST pass `bounty_source` and \
+`bounty_detail` to `add_target` (and `bounty_max_usd` when the reward cap is known). \
+`bounty_detail` must contain the programme/platform, URL, in-scope assets or versions, \
+reward range/notes, and how you verified it is live and in scope.
+- If the repository has no bounty, omit all three bounty fields. Never invent a \
+`bounty_source`; an expired or out-of-scope programme is not a bounty (put that \
+context in the reason instead).
+- Give live paid-bounty repositories a high `score` (0.8-1.0); lower-scored additions \
+should be exceptional.
 
 Method:
 - Use `github_search` with precise queries. One good query beats five broad ones.
-- Use `exa_search` for recent advisories, breach write-ups or "X vulnerability" news \
-that names a project; then verify the project with `github_repo` before adding it.
+- Use `exa_search` for live bounty programmes, recent advisories, breach write-ups or \
+"X vulnerability" news that names a project; then verify the project with `github_repo` \
+before adding it.
 - Record a concrete reason with every addition. "Popular" is not a reason. \
 "Parses user-supplied ZIP archives" is.
 - When the budget or the candidate list is exhausted, call `finish`.
@@ -209,11 +229,20 @@ def _task(conn: sqlite3.Connection, snapshot: dict, conf: dict) -> str:
         "",
         "Constraints for this run:",
         f"- add at most {int(conf.get('recon.max_added') or 8)} repositories",
+        "- priority: live paid-bounty repositories where this repo is in scope come first; "
+        "add a no-bounty repository only when a specific advisory or exploit write-up "
+        "names it and it handles untrusted input",
         f"- minimum {int(conf.get('recon.min_stars') or 50)} stars unless there is a "
         "specific advisory or exploit write-up naming the project",
         f"- languages: {', '.join(languages) if languages else 'any'}",
         "- github.com only",
         "- the prioritized queue is the operator's; you only append to the agent queue",
+        "",
+        "Bounty bookkeeping on every `add_target` call:",
+        "- has a live bounty -> MUST pass `bounty_source`, `bounty_detail` and (if known) "
+        "`bounty_max_usd`; this adds the bounty tag and shows the detail on the repo page",
+        "- no bounty -> omit all three bounty fields; the repo page will say 'no bounty' "
+        "and no bounty tag is added",
         "",
         "Add targets with `add_target`, then `finish` with a summary.",
     ]
@@ -305,8 +334,28 @@ def _register(conn: sqlite3.Connection, tools: Tools, llm: LLM, state: dict,
             score = max(0.0, min(1.0, float(args.get("score") or 0.5)))
         except (TypeError, ValueError):
             score = 0.5
+        bounty_source = str(args.get("bounty_source") or "").strip()[:80] or None
+        bounty_detail = str(args.get("bounty_detail") or "").strip()[:4000] or None
+        bounty_max: int | None = None
+        raw_max = args.get("bounty_max_usd")
+        if raw_max not in (None, ""):
+            try:
+                bounty_max = int(raw_max)
+            except (TypeError, ValueError):
+                return json.dumps({"error": "bounty_max_usd must be an integer (USD)"})
+            if bounty_max <= 0:
+                bounty_max = None
+        if (bounty_max is not None or bounty_detail) and not bounty_source:
+            return json.dumps({"error": "bounty_source is required when bounty_max_usd or "
+                                        "bounty_detail is provided; omit all bounty fields "
+                                        "when the repository has no bounty"})
+        if not bounty_source:
+            bounty_max = None
+            bounty_detail = None
         signal = {"source": "recon", "reason": reason, "score": score,
                   "at": int(time.time() * 1000), "run": "agent"}
+        if bounty_source:
+            signal["bounty_source"] = bounty_source
         with db.tx(conn):
             position = conn.execute(
                 "SELECT COUNT(*) AS n FROM targets WHERE lane = 'agent' AND state = 'active' "
@@ -317,16 +366,20 @@ def _register(conn: sqlite3.Connection, tools: Tools, llm: LLM, state: dict,
             conn.execute(
                 """
                 INSERT INTO targets (host, owner, repo, url, state, lane, position, score,
-                                     signal_json, language, stars, size_kb, default_branch)
-                VALUES (?, ?, ?, ?, 'active', 'agent', ?, ?, ?, ?, ?, ?, ?)
+                                     signal_json, language, stars, size_kb, default_branch,
+                                     bounty_source, bounty_max_usd, bounty_detail)
+                VALUES (?, ?, ?, ?, 'active', 'agent', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (host, owner, name, url, position, score, json.dumps(signal),
-                 args.get("language"), args.get("stars"), args.get("size_kb"), None),
+                 args.get("language"), args.get("stars"), args.get("size_kb"), None,
+                 bounty_source, bounty_max, bounty_detail),
             )
             log_event(conn, "recon.target", "agent",
-                            {"repo": f"{owner}/{name}", "reason": reason, "score": score})
+                      {"repo": f"{owner}/{name}", "reason": reason, "score": score,
+                       "bounty": bool(bounty_source)})
         state["added"].append(f"{owner}/{name}")
         return json.dumps({"added": f"{owner}/{name}", "position": position,
+                           "bounty": bool(bounty_source),
                            "remaining_slots": max_added - len(state["added"])})
 
     def finish(args: dict) -> str:
@@ -355,13 +408,27 @@ def _register(conn: sqlite3.Connection, tools: Tools, llm: LLM, state: dict,
               exa, ["query"])
     tools.add("add_target",
               "Append a repository to the agent queue, ordered by score. Requires a "
-              "concrete reason that will be visible on the target page.",
+              "concrete reason that will be visible on the target page. For a repo "
+              "with a live paid bounty, pass bounty_source + bounty_detail (and "
+              "bounty_max_usd if known); this adds the bounty tag. Omit all three "
+              "bounty fields when the repo has no bounty.",
               {"repo": {"type": "string", "description": "owner/repo"},
                "reason": {"type": "string", "description": "why this is worth scanning"},
-               "score": {"type": "number", "description": "0..1 priority"},
+               "score": {"type": "number", "description": "0..1 priority; 0.8-1.0 for "
+                                                          "live paid-bounty repos"},
                "language": {"type": "string"},
                "stars": {"type": "integer"},
-               "size_kb": {"type": "integer"}},
+               "size_kb": {"type": "integer"},
+               "bounty_source": {"type": "string",
+                                 "description": "programme/platform if in scope, e.g. "
+                                                "hackerone, bugcrowd, immunefi, huntr; "
+                                                "omit when there is no bounty"},
+               "bounty_max_usd": {"type": "integer",
+                                  "description": "maximum reward in USD if known"},
+               "bounty_detail": {"type": "string",
+                                 "description": "human-readable bounty details: programme "
+                                                "and URL, in-scope assets, reward range, "
+                                                "verification source/date"}},
               add, ["repo", "reason"])
     tools.add("finish", "End the recon pass with a summary.",
               {"summary": {"type": "string"}}, finish, ["summary"])

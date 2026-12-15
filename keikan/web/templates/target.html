@@ -156,7 +156,11 @@
       <dt>advisory</dt>
       <dd>{{ 'yes' if target.has_advisory else 'no' }}{% if target.advisory_ids %} — {{ target.advisory_ids|pretty }}{% endif %}</dd>
       <dt>bounty</dt>
-      <dd>{{ target.bounty_source or '—' }}{% if target.bounty_max_usd %} · up to ${{ target.bounty_max_usd|num }}{% endif %}</dd>
+      <dd>{% if target.bounty_source %}{{ target.bounty_source }}{% if target.bounty_max_usd %} · up to ${{ target.bounty_max_usd|num }}{% endif %}{% else %}no bounty{% endif %}</dd>
+      {% if target.bounty_detail %}
+      <dt>bounty detail</dt>
+      <dd class="prose">{{ target.bounty_detail|md }}</dd>
+      {% endif %}
       <dt>default branch</dt>
       <dd>{{ target.default_branch or '—' }}</dd>
       <dt>last scan</dt>

@@ -44,7 +44,7 @@ TARGETS = [
                                   indent=1)),
     _target("github.com", "grafana", "grafana", "go", 63_000, 410_000, "AGPL-3.0",
             lane="user", score=151.8, has_advisory=1, bounty_source="hackerone",
-            bounty_max_usd=5_000, advisory_ids=json.dumps(["CVE-2024-9264"]),
+            bounty_max_usd=5_000, bounty_detail="HackerOne programme for Grafana Labs. In scope: grafana/grafana (critical/high impact). Reward range depends on severity; verified via the public programme page.", advisory_ids=json.dumps(["CVE-2024-9264"]),
             score_json=json.dumps({"bounty": 100, "advisory": 40, "freshness": 18.2,
                                    "reach": 19, "language": 15, "cost": -40.4, "repeat": 0},
                                   indent=1)),
@@ -56,11 +56,13 @@ TARGETS = [
                                   indent=1)),
     _target("github.com", "strapi", "strapi", "javascript", 62_000, 260_000, "MIT",
             lane="agent", score=96.2, bounty_source="huntr", bounty_max_usd=1_200,
+            bounty_detail="Huntr bug bounty for Strapi. In scope: Strapi core packages and plugins; rewards up to $1,200 for high-impact findings.",
             score_json=json.dumps({"bounty": 82, "advisory": 0, "freshness": 22,
                                    "reach": 19, "language": 15, "cost": -41.8, "repeat": 0},
                                   indent=1)),
     _target("github.com", "spring-projects", "spring-boot", "java", 74_000, 180_000, "Apache-2.0",
             lane="agent", score=88.5, bounty_source="hackerone", bounty_max_usd=2_000,
+            bounty_detail="HackerOne programme for VMware Tanzu / Spring. In scope: spring-projects/spring-boot and Spring Framework; rewards up to $2,000 for verified reports.",
             score_json=json.dumps({"bounty": 88, "advisory": 0, "freshness": 16,
                                    "reach": 19, "language": 0, "cost": -34.5, "repeat": 0},
                                   indent=1)),
@@ -72,6 +74,7 @@ TARGETS = [
                                   indent=1)),
     _target("github.com", "rust-lang", "cargo", "rust", 12_400, 78_000, "MIT OR Apache-2.0",
             lane="agent", score=54.0, bounty_source="hackerone", bounty_max_usd=800,
+            bounty_detail="HackerOne programme for the Rust project. In scope: rust-lang/cargo and the Rust toolchain; rewards up to $800 for memory-safety/security bugs.",
             score_json=json.dumps({"bounty": 76, "advisory": 0, "freshness": 21,
                                    "reach": 14, "language": 0, "cost": -57, "repeat": 0},
                                   indent=1)),
@@ -164,12 +167,12 @@ def seed_demo(conn: sqlite3.Connection, reset: bool = False) -> dict:
                 """
                 INSERT INTO targets (host, owner, repo, url, default_branch, language, size_kb,
                                      stars, license_spdx, has_advisory, advisory_ids, bounty_source,
-                                     bounty_max_usd, signal_json, state, lane, position, deferred_at,
-                                     score, score_json, first_seen, last_seen, pushed_at)
+                                     bounty_max_usd, bounty_detail, signal_json, state, lane, position,
+                                     deferred_at, score, score_json, first_seen, last_seen, pushed_at)
                 VALUES (:host, :owner, :repo, :url, :default_branch, :language, :size_kb,
                         :stars, :license_spdx, :has_advisory, :advisory_ids, :bounty_source,
-                        :bounty_max_usd, :signal_json, 'active', :lane, :position, :deferred_at,
-                        :score, :score_json, :first_seen, :last_seen, :pushed_at)
+                        :bounty_max_usd, :bounty_detail, :signal_json, 'active', :lane, :position,
+                        :deferred_at, :score, :score_json, :first_seen, :last_seen, :pushed_at)
                 """,
                 {
                     "host": t["host"], "owner": t["owner"], "repo": t["repo"], "url": t["url"],
@@ -179,6 +182,7 @@ def seed_demo(conn: sqlite3.Connection, reset: bool = False) -> dict:
                     "advisory_ids": t.get("advisory_ids"),
                     "bounty_source": t.get("bounty_source"),
                     "bounty_max_usd": t.get("bounty_max_usd"),
+                    "bounty_detail": t.get("bounty_detail"),
                     "signal_json": t.get("signal_json"),
                     "lane": t["lane"],
                     "position": positions[t["lane"]],

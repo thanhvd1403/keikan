@@ -186,6 +186,7 @@ CREATE TABLE targets (
   advisory_ids    TEXT,                           -- JSON array: GHSA-..., CVE-...
   bounty_source   TEXT,                           -- 'hackerone' | 'bugcrowd' | 'huntr' | NULL
   bounty_max_usd  INTEGER,
+  bounty_detail   TEXT,                           -- programme/scope/reward notes from recon; NULL = no detail
   signal_json     TEXT,                           -- raw source payload, for auditing the score
 
   -- operator state. Four independent facts, not one enum:
@@ -802,7 +803,29 @@ scan results, searches GitHub (unauthenticated by default, rate-bucketed in SQLi
 the web (Exa's hosted MCP, no key), and adds at most `recon.max_added` targets with a
 written reason. Targets land in the **agent lane**, ordered by the score the agent
 supplies; the prioritized lane is never touched. Adding a repo the queue already knows is
-refused. The pass is bounded by steps and wall clock, and it exits — idling costs nothing.
+refused. The pass is bounded by `recon.max_steps` and exits when the budget or candidates
+run out.
+
+**Bounty first, and bounty bookkeeping.** The base prompt ranks a live paid bounty
+programme that covers the repository above every other signal (HackerOne, Bugcrowd,
+Immunefi, Intigriti, YesWeHack, Open Bug Bounty, Huntr, paid VDPs, rewarded GitHub
+advisories) and tells the agent to verify scope and liveness with `exa_search` /
+`github_repo`, give bounty repos the highest score, and avoid padding the queue with
+no-bounty repos. `add_target` takes `bounty_source`, `bounty_max_usd` and optional
+`bounty_detail` (programme, URL, in-scope assets, reward range, how it was verified).
+If any bounty field is present, `bounty_source` is required; without it the repo has no
+bounty tag, the target page says "no bounty", and `bounty_detail` is left NULL. With
+`bounty_source` set, the queue row gets a bounty tag and the target page shows the
+source, cap and detail.
+
+**Recon now.** The Queue page has a `recon now` button that posts to `/recon/now`. The
+web process never runs the agent itself: it inserts a `commands` row
+(`kind='recon_now'`, state `new`), or reports that one is already pending. The worker
+drains that command before claiming its next scan, runs one recon pass, and marks the
+command `done`/`failed` with the result. The pass writes a new `recon_runs.started_at`,
+which is what `recon_due()` reads, so the 4-hour countdown restarts from the requested
+run. The button is disabled while a request is pending, recon is off, or the LLM is
+blocked.
 
 **Operator steering.** `recon.instructions` is free text, edited as plain text on the
 config page, appended to the recon system prompt as an "Operator steering" section that
@@ -914,7 +937,7 @@ VM.
 | Triage shape | batched verification with a finish gate + background subagents, then a separate risk-prioritised review pass | every candidate gets a saved `true`/`false`/`uncertain` verdict; a job never ends `done` with pending candidates; the main agent chooses when to delegate (OpenCode-style `task`) while the dollar gate bounds cost |
 | LLM provider | OpenCode Go, OpenAI-compatible, `x-opencode-session` per conversation | no SDK, no pydantic, one HTTP file; the session header is required by the service and is host-gated |
 | Sandbox | bwrap user namespace + per-job rootfs copy | no Docker; `apt`/`npm` work because the job owns a throwaway root; deleted on finish and swept at boot |
-| Recon | agent pass every 4 h, GitHub + Exa MCP, capped additions | the queue stays full without a polling loop, and growth is bounded so it can still drain |
+| Recon | agent pass every 4 h, GitHub + Exa MCP, capped additions; `recon now` command in the Queue page | paid-bounty repos first with bounty source/amount/detail stored on the target; the worker drains the button request before the next scan and the run resets the 4 h timer |
 | Failure handling | retries with backoff, then `failed` + target → Deferred | the queue only contains things that will run; history stays on the target page |
 | Self-update | request file + root `path` unit; pull as the checkout owner | the web process never holds sudo; the request cannot name a commit — apply re-resolves the branch, refuses a dirty tree, and the unit restarts keikan even when the pull fails |
 | Recon switch | `recon.enabled` is read per agent step | discovery can be muted without touching the scan queue, and a running pass stops at the next step boundary |

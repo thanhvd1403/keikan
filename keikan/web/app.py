@@ -34,6 +34,7 @@ from ..queue import (
     play_target,
     pump,
     reorder,
+    request_recon_now,
     set_deferred,
     set_global_paused,
     set_ignored,
@@ -130,7 +131,12 @@ def dashboard(request: Request) -> HTMLResponse:
 def queue_page(request: Request) -> HTMLResponse:
     with conn_ctx() as conn:
         lanes = queries.boards(conn)
+        recon_pending = bool(conn.execute(
+            "SELECT 1 FROM commands WHERE kind = 'recon_now' "
+            "AND state IN ('new', 'taken') LIMIT 1"
+        ).fetchone())
     return html("queue.html", page="queue", **lanes,
+                recon_pending=recon_pending,
                 msg=request.query_params.get("msg", ""),
                 err=request.query_params.get("err", ""))
 
@@ -361,6 +367,16 @@ async def recon_toggle(request: Request) -> RedirectResponse:
                             status_code=303)
 
 
+async def recon_now(request: Request) -> RedirectResponse:
+    """Queue one recon pass now; the worker runs it and resets the 4h timer."""
+    try:
+        with conn_ctx() as conn:
+            msg = request_recon_now(conn)
+    except ValueError as exc:
+        return RedirectResponse(f"/queue?err={urllib.parse.quote(str(exc))}", status_code=303)
+    return RedirectResponse(f"/queue?msg={urllib.parse.quote(msg)}", status_code=303)
+
+
 async def update_request(request: Request) -> RedirectResponse:
     """Ask the host to pull and restart. Re-checks first: the banner can be stale."""
     form = await read_form(request)
@@ -457,6 +473,7 @@ routes = [
     Route("/queue/reorder", queue_reorder, methods=["POST"]),
     Route("/queue/global", global_toggle, methods=["POST"]),
     Route("/recon/toggle", recon_toggle, methods=["POST"]),
+    Route("/recon/now", recon_now, methods=["POST"]),
     Route("/update", update_request, methods=["POST"]),
     Route("/update/cancel", update_cancel, methods=["POST"]),
     Route("/targets/{target_id:int}", target_page),

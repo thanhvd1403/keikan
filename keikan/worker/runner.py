@@ -11,12 +11,14 @@ decides what to do next: heartbeat, update gate, scan, recon, sleep.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
 import time
 
 from .. import buildinfo, config as cfg, db, notify, sandbox, status, update
+from ..events import log_event
 from ..queue import is_globally_paused, pump
 from . import scanners
 from .job import memory_available_mb, run_job
@@ -37,15 +39,57 @@ def recon_due(conn: sqlite3.Connection) -> bool:
     return not row["last"] or row["last"] < time.time() * 1000 - interval
 
 
-def _recon(conn: sqlite3.Connection, wid: str) -> None:
+def _recon(conn: sqlite3.Connection, wid: str) -> dict:
     from ..recon import agent as recon_agent
 
     try:
         summary = recon_agent.run(conn, worker=wid)
         log.info("recon: %s", summary)
-    except Exception:  # noqa: BLE001
+        return summary if isinstance(summary, dict) else {}
+    except Exception as exc:  # noqa: BLE001
         log.exception("recon crashed")
         conn.rollback()
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _take_command(conn: sqlite3.Connection) -> sqlite3.Row | None:
+    with db.tx(conn):
+        row = conn.execute(
+            "SELECT * FROM commands WHERE kind = 'recon_now' AND state = 'new' "
+            "ORDER BY id LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute(
+            "UPDATE commands SET state = 'taken', taken_at = unixepoch()*1000 WHERE id = ?",
+            (row["id"],),
+        )
+        return row
+
+
+def service_commands(conn: sqlite3.Connection, wid: str) -> bool:
+    """Run one queued operator command (currently only `recon_now`)."""
+    row = _take_command(conn)
+    if row is None:
+        return False
+    if not bool(cfg.get(conn, "recon.enabled", True)):
+        result: dict = {"error": "recon is off (recon.enabled=false)"}
+    else:
+        block = status.llm_block(conn)
+        result = {"error": block} if block else _recon(conn, wid)
+    state = "failed" if result.get("error") else "done"
+    conn.execute(
+        "UPDATE commands SET state = ?, result = ? WHERE id = ?",
+        (state, json.dumps(result, ensure_ascii=False, default=str)[:4000], row["id"]),
+    )
+    conn.commit()
+    log_event(conn, "recon.now", "worker",
+              {"command_id": row["id"], "state": state,
+               "added": result.get("added", []),
+               "error": str(result.get("error") or "")[:200]},
+              level="info" if state == "done" else "warn")
+    conn.commit()
+    return True
 
 
 # ---------------------------------------------------------------- loop
@@ -115,6 +159,14 @@ def main(db_path: str | None = None, once: bool = False) -> int:
                 time.sleep(tick)
                 continue
 
+            # "recon now" from the queue page: run before claiming the next scan so a
+            # queued job cannot delay it again.
+            if service_commands(conn, wid):
+                notify.flush(conn)
+                if once:
+                    break
+                continue
+
             job_id = take(conn, wid)
             if job_id is None:
                 with db.tx(conn):
@@ -149,4 +201,5 @@ def main(db_path: str | None = None, once: bool = False) -> int:
     return 0
 
 
-__all__ = ["main", "run_job", "take", "recon_due", "memory_available_mb"]
+__all__ = ["main", "run_job", "take", "recon_due", "memory_available_mb",
+           "service_commands"]

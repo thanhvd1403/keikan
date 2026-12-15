@@ -257,7 +257,34 @@ def set_recon_enabled(conn: sqlite3.Connection, enabled: bool, actor: str = "use
     cfg.set_value(conn, "recon.enabled", bool(enabled), actor)
     with db.tx(conn):
         log_event(conn, "recon.toggle", actor, {"enabled": bool(enabled)})
-    return "recon running" if enabled else "recon stopped — scans are unaffected"
+    return "recon running" if enabled else "recon stopped - scans are unaffected"
+
+
+def request_recon_now(conn: sqlite3.Connection, actor: str = "user") -> str:
+    """Ask the worker to run one recon pass now and reset the 4-hour timer.
+
+    The dashboard never runs the LLM itself: the request lands in `commands` and the
+    worker picks it up before the next scan. The actual run writes recon_runs.started_at,
+    which is the timer recon_due() reads, so the next automatic pass is 4 hours later.
+    """
+    if not bool(cfg.get(conn, "recon.enabled", True)):
+        raise ValueError("recon is off - enable it with the radar switch first")
+    block = status.llm_block(conn)
+    if block:
+        raise ValueError(block)
+    with db.tx(conn):
+        row = conn.execute(
+            "SELECT id FROM commands WHERE kind = 'recon_now' "
+            "AND state IN ('new', 'taken') ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row is not None:
+            return "recon already requested - waiting for the worker"
+        cur = conn.execute(
+            "INSERT INTO commands (kind, payload, created_by) VALUES ('recon_now', '{}', ?)",
+            (actor,),
+        )
+        log_event(conn, "recon.request", actor, {"command_id": cur.lastrowid})
+    return "recon requested - it starts as soon as the worker is free, then the 4h timer resets"
 
 
 def play_target(conn: sqlite3.Connection, target_id: int, actor: str = "user") -> str:

@@ -18,6 +18,7 @@ from .commands import (
     pause_target,
     play_target,
     reorder,
+    request_recon_now,
     set_deferred,
     set_global_paused,
     set_ignored,
@@ -52,7 +53,7 @@ __all__ = [
     "UNFINISHED_JOB_STATES", "add_target", "eligible_targets", "enforce_priority",
     "enqueue_job", "ensure_job", "get_target", "hold_runner_if_buried",
     "is_globally_paused", "move", "parse_repo", "pause_target", "play_target",
-    "pump", "rank", "reorder", "running_target_id", "schedule_immediately",
-    "set_deferred", "set_global_paused", "set_ignored", "set_lane",
+    "pump", "rank", "reorder", "request_recon_now", "running_target_id",
+    "schedule_immediately", "set_deferred", "set_global_paused", "set_ignored", "set_lane",
     "set_recon_enabled", "slot_holder", "user_head",
 ]

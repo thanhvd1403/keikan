@@ -402,6 +402,10 @@ label { display: block; color: var(--muted); font-size: 10.5px; text-transform: 
 .fhint { margin: 12px 0 0; color: var(--muted-2); font-size: 11.5px; }
 
 /* ---------------------------------------------------------------- queue boards */
+.queue-top { display: flex; gap: 8px; align-items: stretch; margin-bottom: 18px; flex-wrap: wrap; }
+.queue-top .addbar { flex: 1 1 280px; margin-bottom: 0; }
+.recon-now { display: flex; }
+.recon-now button { height: 36px; padding: 0 14px; white-space: nowrap; }
 .addbar { display: flex; gap: 8px; margin-bottom: 18px; }
 .addbar input { flex: 1; }
 .addbar button { flex: 0 0 auto; height: 36px; width: 36px; }
