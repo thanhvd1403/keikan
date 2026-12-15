@@ -1,6 +1,7 @@
 """Full worker iteration: adopt → fetch (stubbed to a local tree) → scan → triage → done."""
 import json
 import pathlib
+import re
 import sys
 import time
 
@@ -17,7 +18,7 @@ cfg.set_value(conn, "sandbox.backend", "local")
 cfg.set_value(conn, "sandbox.allow_local", True)
 cfg.set_value(conn, "queue.max_attempts", "3")
 # The pipeline refuses to start when triage cannot run; give this test a key and no
-# dollar limit so the gate is clear (no call is ever made — triage.LLM is stubbed).
+# dollar limit so the gate is clear (no real call is ever made — triage.LLM is stubbed).
 import os  # noqa: E402
 os.environ["OPENCODE_API_KEY"] = "sk-test-not-used"
 cfg.set_value(conn, "llm.base_url", "https://opencode.ai/zen/go/v1")
@@ -58,7 +59,7 @@ else:
         job_id = conn.execute(
             "INSERT INTO jobs (target_id, commit_sha, state, token_budget, lease_owner, "
             "                  lease_expires_at) "
-            "VALUES (?, '', 'claimed', 40000, ?, unixepoch()*1000 + 600000) RETURNING id",
+            "VALUES (?, '', 'claimed', 0, ?, unixepoch()*1000 + 600000) RETURNING id",
             (tid, wid)).fetchone()[0]
 conn.execute("UPDATE targets SET deferred_at = NULL WHERE id = ?", (tid,))
 conn.execute("DELETE FROM findings WHERE job_id = ?", (job_id,))
@@ -68,54 +69,66 @@ SCRIPT = [
     ToolCall(id="a", name="read", arguments={"path": "repo/app/danger.py"}, raw_arguments=""),
     ToolCall(id="b", name="grep", arguments={"pattern": "os\\.system|eval\\("}, raw_arguments=""),
 ]
-seen = {"n": 0}
+calls = {"n": 0}
 
 
 class StubLLM:
     configured = True
     session_id = "ses_full"
-    model = "stub-model"
     conf = {}
 
-    def __init__(self, *a, **k):
-        self.conn = conn
-        self.pending = None
+    def __init__(self, conn_, purpose="triage", job_id=None, model=None):
+        self.conn = conn_
+        self.purpose = purpose
+        self.job_id = job_id
+        self.model = model or "stub-model"
+        self.step = 0
 
     def why_unavailable(self):
         return ""
 
     def _remaining(self):
-        return (40000, 36000)
+        return (0, 0)
 
     def close(self):
         pass
 
     def chat(self, messages, tools=None, model=None):
-        seen["n"] += 1
-        if seen["n"] == 3:
-            # build one save_finding per candidate from the task text is overkill;
-            # report the first fingerprint we were given.
-            import re
+        self.step += 1
+        calls["n"] += 1
+        system = messages[0]["content"]
+        self.conn.execute(
+            "INSERT INTO llm_calls (job_id, purpose, model, tokens_in, tokens_out) "
+            "VALUES (?, ?, ?, 1500, 100)",
+            (self.job_id, self.purpose, self.model))
+        self.conn.execute("UPDATE jobs SET tokens_used = tokens_used + 1600 WHERE id = ?",
+                          (self.job_id,))
+        if "source-review agent" in system:
+            return Reply(text="", tool_calls=[
+                ToolCall(id="rv", name="finish",
+                         arguments={"summary": "reviewed the fixture; no extra findings"},
+                         raw_arguments="")], finish_reason="tool_calls")
+        if self.step == 1:
+            return Reply(text="", tool_calls=[SCRIPT[0]], finish_reason="tool_calls")
+        if self.step == 2:
+            return Reply(text="", tool_calls=[SCRIPT[1]], finish_reason="tool_calls")
+        if self.step == 3:
             text = messages[1]["content"]
             fps = re.findall(r"fp=([0-9a-f]{8,})", text)
-            call = ToolCall(id="c", name="save_finding", arguments={
-                "fingerprint": fps[0] if fps else "",
-                "verdict": "reachable", "severity": "critical", "confidence": 0.9,
-                "reason": "request arg flows straight into eval",
-                "detail": "GET ?x=... -> eval(x)",
-                "repro": ["send `GET /?x=1+1`", "the page renders `2`"],
-                "evidence": [{"path": "app/danger.py", "line": 10, "note": "eval sink"}],
-            }, raw_arguments="")
-        elif seen["n"] == 4:
-            call = ToolCall(id="d", name="finish",
-                            arguments={"summary": "confirmed one RCE"}, raw_arguments="")
-        else:
-            call = SCRIPT[seen["n"] - 1]
-        conn.execute("INSERT INTO llm_calls (job_id, purpose, model, tokens_in, tokens_out) "
-                     "VALUES (?, 'triage', 'stub-model', 1500, 100)", (job_id,))
-        conn.execute("UPDATE jobs SET tokens_used = tokens_used + 1600 WHERE id = ?", (job_id,))
-        conn.commit()
-        return Reply(text="", tool_calls=[call], finish_reason="tool_calls")
+            calls_list = [
+                ToolCall(id=f"c{i}", name="save_finding", arguments={
+                    "fingerprint": fp,
+                    "verdict": "false", "severity": "low", "confidence": 0.7,
+                    "reason": "fixture rule hit outside a production entry point",
+                    "evidence": [{"path": "app/safe.py", "line": 1, "note": "fixture"}],
+                }, raw_arguments="")
+                for i, fp in enumerate(fps)
+            ]
+            return Reply(text="", tool_calls=calls_list, finish_reason="tool_calls")
+        return Reply(text="", tool_calls=[
+            ToolCall(id="d", name="finish",
+                     arguments={"summary": "verified every fixture candidate"},
+                     raw_arguments="")], finish_reason="tool_calls")
 
 
 triage.LLM = StubLLM  # type: ignore[assignment]
@@ -125,7 +138,7 @@ print("result:", json.dumps(result, indent=1)[:500])
 
 job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
 print("job:", {k: job[k] for k in ("state", "commit_sha", "branch", "tokens_used", "last_error")})
-print("summary:", (job["agent_summary"] or "")[:60])
+print("summary:", (job["agent_summary"] or "")[:80])
 rows = conn.execute("SELECT triage_state, severity FROM findings WHERE job_id = ?",
                     (job_id,)).fetchall()
 print("findings:", len(rows), "states:", sorted({r[0] for r in rows}))
@@ -138,7 +151,10 @@ print("notifications:", [dict(r) for r in conn.execute(
 assert result["state"] == "done", result
 assert job["state"] == "done" and job["commit_sha"] == SHA
 assert job["tokens_used"] >= 6400
+assert rows and all(r["triage_state"] != "pending" for r in rows), rows
 assert conn.execute("SELECT COUNT(*) FROM triage_verdicts WHERE finding_id IN "
-                    "(SELECT id FROM findings WHERE job_id = ?)", (job_id,)).fetchone()[0] == 1
+                    "(SELECT id FROM findings WHERE job_id = ?)", (job_id,)).fetchone()[0] == len(rows)
+assert conn.execute("SELECT COUNT(*) FROM events WHERE kind = 'review.done' "
+                    "AND job_id = ?", (job_id,)).fetchone()[0] == 1
 print("\nOK")
 conn.close()

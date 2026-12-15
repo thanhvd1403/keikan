@@ -15,7 +15,10 @@ from keikan.queue import move, play_target, pump, reorder  # noqa: E402
 from keikan.queue.model import slot_holder  # noqa: E402
 from keikan.web.queries import queue_positions  # noqa: E402
 
-conn = db.connect(pathlib.Path(__file__).resolve().parents[1] / "var" / "tmp" / "handover.db")
+handover_db = pathlib.Path(__file__).resolve().parents[1] / "var" / "tmp" / "handover.db"
+for suffix in ("", "-wal", "-shm"):
+    pathlib.Path(str(handover_db) + suffix).unlink(missing_ok=True)
+conn = db.connect(handover_db)
 db.migrate(conn)
 from keikan.seed import seed_demo  # noqa: E402
 

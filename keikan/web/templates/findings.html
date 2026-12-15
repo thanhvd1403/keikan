@@ -22,7 +22,7 @@
 <section class="panel">
   <div class="body">
     <form method="get" action="/findings" class="filters">
-      {{ chips('triage', ['open', 'reachable', 'uncertain', 'pending', 'unreachable', 'duplicate'], triage, 'verdict') }}
+      {{ chips('triage', ['open', 'true', 'uncertain', 'pending', 'false', 'duplicate'], triage, 'verdict') }}
       {{ chips('severity', ['critical', 'high', 'medium', 'low', 'info', 'unknown'], severity, 'severity') }}
       {{ chips('capability', caps, capability, 'capability') }}
       <div class="fgroup">

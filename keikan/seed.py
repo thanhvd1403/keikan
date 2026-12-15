@@ -97,29 +97,29 @@ TARGETS = [
 FINDINGS = [
     # (rule, capability, severity, path, line, message, triage)
     ("py-eval", "rce", "high",
-     "django/db/models/expressions.py", 412, "eval() on a value derived from model metadata", "reachable"),
+     "django/db/models/expressions.py", 412, "eval() on a value derived from model metadata", "true"),
     ("py-subprocess-shell", "rce", "medium",
-     "django/core/management/commands/dbshell.py", 61, "shell=True in subprocess call", "reachable"),
+     "django/core/management/commands/dbshell.py", 61, "shell=True in subprocess call", "true"),
     ("py-sql-concat", "sqli", "critical",
-     "django/db/backends/utils.py", 103, "SQL built with string concatenation", "reachable"),
+     "django/db/backends/utils.py", 103, "SQL built with string concatenation", "true"),
     ("py-pickle-loads", "deserialization", "medium",
      "django/contrib/sessions/backends/base.py", 88, "unsafe deserialization of session payload", "uncertain"),
     ("py-hashlib-md5", "weak-crypto", "low",
-     "django/utils/crypto.py", 44, "MD5 used for security-relevant hashing", "unreachable"),
+     "django/utils/crypto.py", 44, "MD5 used for security-relevant hashing", "false"),
     ("py-tempfile-mktemp", "race", "info",
-     "django/test/utils.py", 212, "tempfile.mktemp is racy; use NamedTemporaryFile", "unreachable"),
+     "django/test/utils.py", 212, "tempfile.mktemp is racy; use NamedTemporaryFile", "false"),
 ]
 
 SECRETS = [
     ("gitleaks.generic-api-key", "secret", "high", "tests/fixtures/settings.py", 27,
-     "generic api key in test fixture", "unreachable"),
+     "generic api key in test fixture", "false"),
     ("gitleaks.private-key", "secret", "critical", "docs/conf.py", 118,
-     "RSA private key block committed", "reachable"),
+     "RSA private key block committed", "true"),
 ]
 
 OSV = [
     ("osv.GHSA-2024-9c3f", "dependency", "high", "requirements/pyproject.toml", 34,
-     "sqlparse < 0.5.0 — SQL injection via crafted input", "reachable"),
+     "sqlparse < 0.5.0 — SQL injection via crafted input", "true"),
     ("osv.CVE-2024-27351", "dependency", "medium", "requirements/pyproject.toml", 41,
      "Django 4.2.x — ReDoS in strip_tags()", "uncertain"),
 ]
@@ -268,17 +268,17 @@ def seed_demo(conn: sqlite3.Connection, reset: bool = False) -> dict:
         )
 
         # stage-2 verdict on the most interesting finding
-        reachable = conn.execute(
-            "SELECT id FROM findings WHERE triage_state = 'reachable' ORDER BY id LIMIT 1"
+        confirmed = conn.execute(
+            "SELECT id FROM findings WHERE triage_state = 'true' ORDER BY id LIMIT 1"
         ).fetchone()
-        if reachable:
+        if confirmed:
             conn.execute(
                 """
                 INSERT INTO triage_verdicts (finding_id, stage, model, verdict, confidence,
                                              reason, evidence, created_at)
-                VALUES (?, 2, 'opencode-go/deepseek-v4.1-flash', 'reachable', 0.82, ?, ?, ?)
+                VALUES (?, 2, 'opencode-go/deepseek-v4.1-flash', 'true', 0.82, ?, ?, ?)
                 """,
-                (reachable["id"],
+                (confirmed["id"],
                  "Value reaches eval() from the expression resolver, which is called on "
                  "queryset annotations built from user-supplied dict keys.",
                  json.dumps([{"path": "django/db/models/query.py", "line": 1240,
@@ -323,7 +323,7 @@ def seed_demo(conn: sqlite3.Connection, reset: bool = False) -> dict:
                               "note": "annotation kwargs come from the request"},
                              {"path": "django/db/models/expressions.py", "line": 412,
                               "note": "eval() sink"}]),
-                 reachable["id"]),
+                 confirmed["id"]),
             )
 
         # --- a running grafana scan --------------------------------------
@@ -434,7 +434,7 @@ def seed_demo(conn: sqlite3.Connection, reset: bool = False) -> dict:
 
         for kind, name, spec in (
             ("skill", "cve-report", json.dumps({
-                "description": "Draft a CVE-style advisory from a reachable finding.",
+                "description": "Draft a CVE-style advisory from a true finding.",
                 "file": "agent/skills/cve-report.md", "tools": ["findings_query"],
             })),
             ("tool", "cve-lookup", json.dumps({

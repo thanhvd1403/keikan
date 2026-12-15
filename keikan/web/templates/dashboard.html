@@ -36,7 +36,7 @@
   <div class="card"><div class="k">targets</div><div class="v">{{ data.targets|num }}</div></div>
   <div class="card"><div class="k">scannable</div><div class="v">{{ data.scannable|num }}</div></div>
   <div class="card warn"><div class="k">jobs open</div><div class="v">{{ data.jobs_open|num }}</div></div>
-  <div class="card hl"><div class="k">reachable</div><div class="v">{{ data.findings_reachable|num }}</div></div>
+  <div class="card hl"><div class="k">true</div><div class="v">{{ data.findings_true|num }}</div></div>
   <div class="card"><div class="k">tokens today</div><div class="v small">{{ data.tokens_today|num }}</div></div>
   <div class="card"><div class="k">spend today</div><div class="v small">{{ data.cost_today|money }}</div></div>
 </div>
@@ -54,7 +54,7 @@
         <li>
           <a href="/targets/{{ t.id }}">{{ t.owner }}/{{ t.repo }}</a>
           <span class="muted">{{ t.language or t.host }}</span>
-          {% if t.reachable %}<span class="badge reachable">{{ t.reachable }}</span>{% endif %}
+          {% if t.true_count %}<span class="badge true">{{ t.true_count }}</span>{% endif %}
         </li>
         {% endfor %}
       </ul>
@@ -77,7 +77,7 @@
           <a href="/targets/{{ t.id }}">{{ t.owner }}/{{ t.repo }}</a>
           <span class="muted">{{ t.language or t.host }}</span>
           {% if t.has_advisory %}<span class="tag warn">advisory</span>{% endif %}
-          {% if t.reachable %}<span class="badge reachable">{{ t.reachable }}</span>{% endif %}
+          {% if t.true_count %}<span class="badge true">{{ t.true_count }}</span>{% endif %}
         </li>
         {% endfor %}
       </ul>

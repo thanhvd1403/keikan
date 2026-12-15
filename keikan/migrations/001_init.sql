@@ -110,7 +110,7 @@ CREATE TABLE findings (
   message      TEXT,
   fingerprint  TEXT    NOT NULL,
   triage_state TEXT    NOT NULL DEFAULT 'pending'
-               CHECK (triage_state IN ('pending','reachable','unreachable','uncertain','duplicate')),
+               CHECK (triage_state IN ('pending','true','false','uncertain','duplicate')),
   created_at   INTEGER NOT NULL DEFAULT (unixepoch()*1000),
   UNIQUE (job_id, fingerprint)
 ) STRICT;
@@ -124,7 +124,7 @@ CREATE TABLE triage_verdicts (
   finding_id INTEGER NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
   stage      INTEGER NOT NULL,
   model      TEXT NOT NULL,
-  verdict    TEXT NOT NULL CHECK (verdict IN ('reachable','unreachable','uncertain')),
+  verdict    TEXT NOT NULL CHECK (verdict IN ('true','false','uncertain','duplicate')),
   confidence REAL,
   reason     TEXT,
   evidence   TEXT,

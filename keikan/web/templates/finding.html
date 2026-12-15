@@ -53,10 +53,10 @@
       <ol class="steps">
         {% for step in steps %}<li>{{ step|md }}</li>{% endfor %}
       </ol>
-    {% elif finding.triage_state == 'reachable' %}
-      <p class="empty">Marked reachable without reproduction steps. Treat the verdict as unproven until someone checks it by hand.</p>
+    {% elif finding.triage_state == 'true' %}
+      <p class="empty">Marked true without reproduction steps. Treat the verdict as unproven until someone checks it by hand.</p>
     {% else %}
-      <p class="empty">No verification steps: this finding was not confirmed as reachable.</p>
+      <p class="empty">No verification steps: this finding was not confirmed as true.</p>
     {% endif %}
   </div>
 </section>

@@ -51,6 +51,32 @@ def lease_ms(conn: sqlite3.Connection) -> int:
     return int(cfg.get(conn, "worker.lease_minutes", 30) or 30) * 60_000
 
 
+def touch(conn: sqlite3.Connection, job_id: int, wid: str) -> str | None:
+    """Check the claim and renew it. Returns a stop reason when the slot is gone.
+
+    Called at every agent step: with unlimited agent sessions a job can outlive the
+    30-minute lease or the dashboard's worker liveness window, so both the job lease
+    and the worker's last_seen row are refreshed here (each thread uses its own
+    SQLite connection).
+    """
+    wid = str(wid or "")
+    if not wid:
+        return f"job {job_id} has no lease owner"
+    row = conn.execute(
+        "SELECT lease_owner, paused_at, state FROM jobs WHERE id = ?", (job_id,)
+    ).fetchone()
+    if (row is None or row["lease_owner"] != wid or row["paused_at"] is not None
+            or row["state"] not in RUNTIME):
+        return f"lost the slot for job {job_id} (paused, preempted, or cancelled)"
+    conn.execute(
+        "UPDATE jobs SET lease_expires_at = unixepoch()*1000 + ? "
+        "WHERE id = ? AND lease_owner = ?",
+        (lease_ms(conn), job_id, wid),
+    )
+    conn.execute("UPDATE workers SET last_seen = unixepoch()*1000 WHERE id = ?", (wid,))
+    return None
+
+
 def take(conn: sqlite3.Connection, wid: str) -> int | None:
     """Adopt the claimed job. Only `claimed` is adoptable: anything further along is
     either ours already or a lease the pump will recover."""

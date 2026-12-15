@@ -104,7 +104,7 @@ def run(conn: sqlite3.Connection, worker: str | None = None) -> dict:
         result = agent_loop.run(
             llm, tools, system_prompt(conf), task,
             max_steps=int(conf.get("recon.max_steps") or 14),
-            max_seconds=int(conf.get("agent.max_seconds") or 600),
+            max_seconds=int(conf.get("agent.max_seconds") or 0),
             finish_tool="finish",
             # The operator's recon switch is live: flipping it stops the pass at the
             # next step boundary, without waiting for the interval to come round.
@@ -165,14 +165,14 @@ def _snapshot(conn: sqlite3.Connection) -> dict:
         ]
 
     recent = [
-        {"repo": f"{r['owner']}/{r['repo']}", "findings": r["n"], "reachable": r["reachable"],
+        {"repo": f"{r['owner']}/{r['repo']}", "findings": r["n"], "true": r["true_count"],
          "when": r["finished_at"]}
         for r in conn.execute(
             """
             SELECT t.owner, t.repo, j.finished_at,
                    (SELECT COUNT(*) FROM findings f WHERE f.job_id = j.id) AS n,
                    (SELECT COUNT(*) FROM findings f WHERE f.job_id = j.id
-                      AND f.triage_state = 'reachable') AS reachable
+                      AND f.triage_state = 'true') AS true_count
             FROM jobs j JOIN targets t ON t.id = j.target_id
             WHERE j.state = 'done' AND j.finished_at > unixepoch()*1000 - 3*86400000
             ORDER BY j.finished_at DESC LIMIT 10
@@ -186,7 +186,7 @@ def _snapshot(conn: sqlite3.Connection) -> dict:
             "prioritized": counts["user_lane"], "agent": counts["agent_lane"],
             "deferred": counts["deferred"], "scannable": counts["scannable"],
             "open_findings": counts["findings_open"],
-            "reachable": counts["findings_reachable"],
+            "true": counts["findings_true"],
         },
         "prioritized": rows("user"),
         "agent_queue": rows("agent"),

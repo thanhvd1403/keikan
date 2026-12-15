@@ -1,11 +1,12 @@
 # keikan
 
-Autonomous public-repo security scanner: recon → queue → static analysis → LLM triage → report.
+Autonomous public-repo security scanner: recon → queue → static analysis → LLM verification + source review → report.
 Built for a small always-on box (0.5–2 vCPU, 500 MB RAM) with SQLite as the only state store.
 
 - Design and schema rationale: [DESIGN.md](DESIGN.md)
-- Status: **worker pipeline complete** — recon agent, queue, ast-grep/gitleaks, sandboxed
-  triage agent, token accounting, notifications. `osv-scanner` is the one open scanner.
+- Status: **worker pipeline complete** — recon agent, queue, ast-grep/gitleaks, batched
+  verification with background subagents, a separate risk-prioritised source-review pass,
+  token accounting, notifications. `osv-scanner` is the one open scanner.
 
 ## Quickstart (dev machine)
 
@@ -39,7 +40,7 @@ python -m keikan worker --once
 |---|---|
 | `keikan init` | migrate, fill missing config keys |
 | `keikan web` | dashboard + scheduler (`pump`) |
-| `keikan worker` | fetch → scan → triage → report, one job at a time |
+| `keikan worker` | fetch → scan → verify → review → report, one job at a time |
 | `keikan worker --once` | one iteration (tests, debugging) |
 | `keikan recon` | force one recon agent pass |
 | `keikan scan <id>` | scan one target now, bypassing queue order |
@@ -54,14 +55,25 @@ pump (web, 5 s)                worker
   claim head ──────────────►   adopt (same lease, new owner)
                                  fetch    ls-remote sha → tarball → safe extract → cache
                                  scan     ast-grep (+ gitleaks) → findings, all pending
-                                 triage   one agent session: read/grep/bash → save_finding
+                                 verify   batches → one true/false/uncertain verdict each
+                                          main agent may delegate with background `task`
+                                 review   separate risk-prioritised source pass; new
+                                          findings saved as true/uncertain
                                  report   done, notify, clean sandbox
 ```
 
-The worker checks pause/preemption **between stages**, so a job that loses the slot goes back
-to `queued` with its hold intact and restarts at the next stage boundary. Three failed
-attempts mark the job `failed` and move the target to **Deferred** — the queue never lists
-something that will not run again.
+A job is never marked `done` while a candidate is still `pending`; if verification
+stalls or errors the job retries or fails honestly instead. Each candidate gets a
+verdict (`true`, `false`, `uncertain`, `duplicate`) with evidence, and `true` also
+requires reproduction steps. The main agent can run background subagents (`task`),
+which report back automatically. Agent sessions have no default step or wall-clock
+limit; the global dollar windows are the spend brake.
+
+Pause/preemption is checked **at every agent step** and between stages: a long session
+stops at the next step boundary and the job goes back to `queued` with its hold intact
+(the cached checkout restarts cheaply). Three failed attempts mark the job `failed` and
+move the target to **Deferred** — the queue never lists something that will not run
+again.
 
 ## Deploy on the VM
 
@@ -214,6 +226,12 @@ with no unit file involved. Undo with `tailscale serve --http=80 off`.
 5. Before spending anything, you can burn in the deterministic half with
    **Config → `triage.enabled = false`**: ast-grep and gitleaks still run, no LLM call is
    made, and the queue is allowed to start even without a key.
+6. **Config → Review**: `review.enabled` defaults on and runs the separate source-review
+   pass after every scanner candidate has a verdict. `review.instructions` steers its
+   risk priorities; `agent.max_subagents` (default 2, 0 = off) caps background children.
+   Step and wall-clock limits default to 0 (unlimited); set `agent.max_steps` /
+   `agent.max_seconds` only if you want a per-session cap. The dollar windows remain the
+   real brake.
 
 ### Memory
 
@@ -274,6 +292,14 @@ The web unit also runs `python -m keikan init` in `ExecStartPre`, so a plain
 `git pull && systemctl restart` still applies pending migrations. Migrations are additive
 and tracked in `schema_meta`.
 
+**Upgrading from the 2026-12-09 build:** verdict values changed from
+`reachable`/`unreachable` to `true`/`false`/`uncertain` and the initial schema was
+edited in place rather than migrated. Recreate the state database and let keikan refill
+it: stop both services, move `/var/lib/keikan/state.db*` aside (or delete them), keep
+`/etc/keikan/env`, then `systemctl start keikan-web keikan-worker` (the web unit runs
+`execstartpre` `init`; or run `keikan init` by hand). Old `var/` job dirs and the repo
+cache can stay.
+
 ## What the dashboard does
 
 | Page | State |
@@ -311,7 +337,9 @@ and let other people use it over a network, they are entitled to your modified s
 The bundled ast-grep rules under `keikan/rules/` are original to this project and carry the
 same licence. Third-party components keep their own: ast-grep (MIT), Starlette (BSD-3),
 uvicorn (BSD-3), Jinja2 (BSD-3), httpx (BSD-3), SQLite (public domain), Feather (MIT) and
-Lucide (ISC) for the dashboard icons.
+Lucide (ISC) for the dashboard icons, and **OpenCode** (anomalyco/opencode, MIT) for the
+background subagent/`task` tool design in `keikan/agent/subagents.py` — see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 `.opencode/skills/` vendors [Agent Skills](https://github.com/addyosmani/agent-skills) by
 Addy Osmani (MIT) as process guides for coding agents. They are documentation, not part of

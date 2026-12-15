@@ -98,15 +98,19 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     # --- triage (the token gate) -------------------------------------------
     "triage.enabled": True,
     "triage.l1_model": "opencode-go/deepseek-v4.1-flash",
-    "triage.l2_model": "opencode-go/deepseek-v4.1-flash",
     "triage.budget_per_target": 0,      # tokens per job; 0 = unlimited ($ limits still apply)
-    "triage.max_stage2_per_job": 10,
-    "triage.max_findings_per_job": 15,   # candidates handed to the agent, best first
+    "triage.batch_size": 15,            # candidates per verification session; 0 = all
     "triage.model": "",                  # empty = triage.l1_model
 
+    # --- source review (second pass, after every candidate has a verdict) ----
+    "review.enabled": True,
+    "review.model": "",                  # empty = triage.model or triage.l1_model
+    "review.instructions": "",           # free-text steering appended to the review prompt
+
     # --- agent / sandbox ---------------------------------------------------
-    "agent.max_steps": 18,
-    "agent.max_seconds": 600,
+    "agent.max_steps": 0,                # 0 = unlimited
+    "agent.max_seconds": 0,              # 0 = unlimited
+    "agent.max_subagents": 2,            # concurrent background subagents; 0 = no delegation
     "agent.bash_timeout_s": 120,
     "agent.max_output_kb": 32,
     "agent.bash_net": True,              # apt / npm / pip need the network
@@ -125,7 +129,7 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     "notify.telegram_token_env": "KEIKAN_TELEGRAM_TOKEN",
     "notify.ntfy_url": "https://ntfy.sh",
     "notify.ntfy_topic_env": "KEIKAN_NTFY_TOPIC",
-    "notify.on": ["job_failed", "job_done_reachable"],
+    "notify.on": ["job_failed", "job_done_true"],
     "notify.max_per_hour": 12,
 }
 

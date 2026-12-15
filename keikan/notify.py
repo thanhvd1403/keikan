@@ -36,10 +36,10 @@ def enqueue(conn: sqlite3.Connection, kind: str, payload: dict, dedupe_key: str)
     return cur.rowcount > 0
 
 
-def job_done(conn: sqlite3.Connection, job, target, reachable: int, findings: int) -> None:
+def job_done(conn: sqlite3.Connection, job, target, true_count: int, findings: int) -> None:
     key = f"done:{job['id']}:{job['commit_sha'][:12]}"
-    body = f"{target['owner']}/{target['repo']} — {findings} finding(s), {reachable} reachable"
-    enqueue(conn, "job_done_reachable" if reachable else "job_done", {
+    body = f"{target['owner']}/{target['repo']} — {findings} finding(s), {true_count} true"
+    enqueue(conn, "job_done_true" if true_count else "job_done", {
         "title": "scan finished", "body": body,
         "target_id": target["id"], "job_id": job["id"],
     }, key)

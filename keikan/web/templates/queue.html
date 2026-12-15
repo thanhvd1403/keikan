@@ -70,7 +70,7 @@
   </div>
 
   <div class="qfind">
-    {% if t.reachable %}<span class="badge reachable" title="reachable findings">{{ t.reachable }}</span>{% endif %}
+    {% if t.true_count %}<span class="badge true" title="true findings">{{ t.true_count }}</span>{% endif %}
     {% if t.pending %}<span class="badge" title="awaiting triage">{{ t.pending }}</span>{% endif %}
   </div>
 

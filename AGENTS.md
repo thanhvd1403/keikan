@@ -20,6 +20,11 @@ code.
   `sandbox.backend=local` or `sandbox.allow_local=true` on the VM.
 - **Recon** (`keikan/recon/`) — one agent pass every 4 hours, steerable from the dashboard
   via `recon.instructions`.
+- **Triage** (`keikan/worker/triage.py`, `review.py`, `finding_tools.py`,
+  `keikan/agent/subagents.py`) — every scanner candidate must get a `true`/`false`/
+  `uncertain`/`duplicate` verdict before a job can be `done`; `finish` is gated; the main
+  agent may delegate to background subagents (`task`); stage 2 is a separate risk-prioritised
+  source review. Default agent limits are unlimited (0); dollar windows still stop everything.
 
 ## Ground rules
 

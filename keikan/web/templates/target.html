@@ -95,7 +95,7 @@
             <td class="mono">{{ (j.commit_sha or 'unresolved')[:10] }}</td>
             <td class="mono hide-sm">{{ j.branch or '—' }}</td>
             <td class="num">
-              {% if j.reachable %}<span class="badge reachable">{{ j.reachable }}</span>{% endif %}
+              {% if j.true_count %}<span class="badge true">{{ j.true_count }}</span>{% endif %}
               {{ j.findings or 0 }}
             </td>
             <td class="num hide-sm">
@@ -117,7 +117,7 @@
 <section class="panel">
   <header>
     <h2>Findings</h2>
-    {% if findings %}<span class="muted mono">{{ findings|length }} shown · reachable first</span>{% endif %}
+    {% if findings %}<span class="muted mono">{{ findings|length }} shown · true first</span>{% endif %}
   </header>
   <div class="body flush">
     {% if findings %}

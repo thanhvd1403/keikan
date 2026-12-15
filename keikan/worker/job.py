@@ -112,14 +112,24 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
         verdict = triage.triage(conn, job, target, snapshot.path)
         report["triage"] = verdict
 
-        # The window closed during triage. The session is over, but the job is not done:
-        # park it so the remaining candidates are judged when money is available.
-        stop = spend_stop(verdict)
-        if stop:
-            return budget_park(conn, report, job_id, stop)
+        # Pause/preemption during a long unlimited agent session: the agent loop stops
+        # at the next step boundary with stopped=cancelled; hand the job back intact.
+        review = verdict.get("review") or {}
+        if verdict.get("stopped") == "cancelled" or review.get("stopped") == "cancelled":
+            raise Aborted(verdict.get("error") or review.get("error") or "lost the slot")
+
+        pending = _count(conn, job_id, "pending")
+        skipped = bool(verdict.get("skipped"))
+        if pending and not skipped:
+            stop = spend_stop(verdict)
+            if stop:
+                return budget_park(conn, report, job_id, stop)
+            reason = verdict.get("error") or verdict.get("stopped") or "unknown"
+            raise RuntimeError(f"triage incomplete: {pending} finding(s) still pending "
+                               f"({reason})")
 
         stage(conn, job_id, wid, "reporting")
-        reachable = _count(conn, job_id, "reachable")
+        true_count = _count(conn, job_id, "true")
         total = _count(conn, job_id, None)
         summary = (verdict.get("summary") or verdict.get("skipped")
                    or verdict.get("error") or "")
@@ -132,15 +142,15 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
         )
         log_event(conn, "job.done", "worker", {
             "job_id": job_id, "target_id": target["id"], "commit": snapshot.sha[:12],
-            "candidates": len(candidates), "reachable": reachable,
+            "candidates": len(candidates), "true": true_count,
             "seconds": int(time.time() - started),
         }, job_id=job_id)
-        notify.job_done(conn, job, target, reachable, total)
+        notify.job_done(conn, job, target, true_count, total)
         conn.commit()
-        report.update(state="done", reachable=reachable, findings=total,
+        report.update(state="done", true=true_count, findings=total,
                       seconds=int(time.time() - started))
-        log.info("job %s done: %s candidates, %s reachable, %ss",
-                 job_id, len(candidates), reachable, report["seconds"])
+        log.info("job %s done: %s candidates, %s true, %ss",
+                 job_id, len(candidates), true_count, report["seconds"])
         return report
 
     except Aborted as exc:

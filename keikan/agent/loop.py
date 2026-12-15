@@ -1,12 +1,16 @@
 """Tool-calling loop.
 
-A deliberately small loop: one model, one conversation, hard limits on steps and wall
-clock, and every tool result fed back as text. No planner agent, no sub-agents, no
-"reflection" step — on a 0.5 vCPU box the only scarce resource is tokens, and the
-fastest way to waste them is a model talking to itself.
+A deliberately small loop: one model, one conversation, optional background-task
+messages, hard limits on steps and wall clock (0 or None = unlimited), and every
+tool result fed back as text. No planner agent, no "reflection" step — the model
+chooses its own tools and, where allowed, delegates to background subagents.
 
 Failure is data: a tool that raises becomes an `error` tool result so the model can
 recover, and a transport failure ends the session without touching the job state.
+
+The background hook is modelled on OpenCode's subagent/task tool (anomalyco/opencode,
+MIT): the parent keeps working while children run, and each child's completion arrives
+as a new user-level message instead of a polled status call.
 """
 
 from __future__ import annotations
@@ -96,11 +100,28 @@ class ChatLike(Protocol):
              model: str | None = None): ...
 
 
+class BackgroundLike(Protocol):
+    """A task manager that delivers child results as chat messages."""
+
+    def drain(self) -> list[dict]: ...
+    def active(self) -> bool: ...
+    def wait(self, timeout: float = 1.0) -> bool: ...
+
+
 def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
-        max_steps: int = 18, max_seconds: int = 600,
-        finish_tool: str | None = "finish", on_step: Callable[[int, str], None] | None = None,
+        max_steps: int | None = None, max_seconds: float | None = None,
+        finish_tool: str | None = "finish",
+        on_step: Callable[[int, str], None] | None = None,
         should_stop: Callable[[], str | None] | None = None,
+        background: BackgroundLike | None = None,
         ) -> AgentResult:
+    """Run one conversation. ``0``/``None`` for a limit means unlimited.
+
+    When ``background`` is present, completed child reports are drained into the
+    conversation before every model call. If the model replies with text while
+    children are still running, the loop waits for the next report and continues
+    instead of ending the session with work in flight.
+    """
     from ..llm import BudgetStop, LLMError
 
     messages: list[dict] = [
@@ -110,11 +131,15 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
     result = AgentResult()
     started = time.monotonic()
     schemas = tools.openai()
+    step = 0
 
-    for step in range(1, max_steps + 1):
-        if time.monotonic() - started > max_seconds:
+    while True:
+        if max_seconds and time.monotonic() - started > max_seconds:
             result.stopped = "timeout"
             break
+        if background is not None:
+            for message in background.drain():
+                messages.append(message)
         if should_stop is not None:
             try:
                 reason = should_stop()
@@ -124,6 +149,11 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
                 result.stopped = "cancelled"
                 result.error = str(reason)
                 break
+        if max_steps and step >= max_steps:
+            result.stopped = "max_steps"
+            break
+
+        step += 1
         result.steps = step
         try:
             reply = llm.chat(messages, schemas)
@@ -135,8 +165,23 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
             result.stopped = "error"
             result.error = str(exc)
             break
+        if should_stop is not None:
+            try:
+                reason = should_stop()
+            except Exception:  # noqa: BLE001
+                reason = None
+            if reason:
+                result.stopped = "cancelled"
+                result.error = str(reason)
+                break
 
         if not reply.tool_calls:
+            if background is not None and background.active():
+                # The model has nothing else to do until a child reports. Keep the
+                # assistant turn, wait for the next completion, and continue.
+                messages.append({"role": "assistant", "content": reply.text or ""})
+                background.wait(timeout=1.0)
+                continue
             result.summary = reply.text.strip()
             result.stopped = "no_finish"
             break
@@ -174,8 +219,6 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
                 except Exception:
                     pass
                 return result
-    else:
-        result.stopped = "max_steps"
 
     if result.stopped == "max_steps":
         log.info("agent hit max_steps=%s", max_steps)

@@ -27,8 +27,8 @@ def overview(conn: sqlite3.Connection) -> dict:
              WHERE state NOT IN ('done','failed','cancelled'))                     AS jobs_open,
           (SELECT COUNT(*) FROM jobs WHERE state = 'done')                         AS jobs_done,
           (SELECT COUNT(*) FROM findings
-             WHERE triage_state IN ('pending','uncertain','reachable'))            AS findings_open,
-          (SELECT COUNT(*) FROM findings WHERE triage_state = 'reachable')         AS findings_reachable,
+             WHERE triage_state IN ('pending','uncertain','true'))                AS findings_open,
+          (SELECT COUNT(*) FROM findings WHERE triage_state = 'true')              AS findings_true,
           (SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM llm_calls
              WHERE created_at >= unixepoch('now','start of day') * 1000)           AS tokens_today,
           (SELECT COALESCE(SUM(cost_usd), 0) FROM llm_calls

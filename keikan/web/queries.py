@@ -49,13 +49,13 @@ _TARGET_COLUMNS = """
      WHERE j.target_id = t.id AND j.state NOT IN ('done','failed','cancelled')
      ORDER BY j.id DESC LIMIT 1) AS job_state,
   (SELECT COUNT(*) FROM findings f JOIN jobs j ON f.job_id = j.id
-     WHERE j.target_id = t.id AND f.triage_state = 'reachable') AS reachable,
+     WHERE j.target_id = t.id AND f.triage_state = 'true') AS true_count,
   (SELECT COUNT(*) FROM findings f JOIN jobs j ON f.job_id = j.id
      WHERE j.target_id = t.id AND f.triage_state IN ('pending','uncertain')) AS pending
 """
 
 
-OPEN_STATES = ("pending", "uncertain", "reachable")
+OPEN_STATES = ("pending", "uncertain", "true")
 
 
 SORTS = {
@@ -242,7 +242,7 @@ def target_detail(conn: sqlite3.Connection, target_id: int) -> dict | None:
         SELECT j.*,
           (SELECT COUNT(*) FROM findings f WHERE f.job_id = j.id) AS findings,
           (SELECT COUNT(*) FROM findings f WHERE f.job_id = j.id
-             AND f.triage_state = 'reachable')                    AS reachable,
+             AND f.triage_state = 'true')                         AS true_count,
           (SELECT COUNT(*) FROM scan_runs s WHERE s.job_id = j.id) AS runs
         FROM jobs j WHERE j.target_id = ? ORDER BY j.id DESC
         """,
@@ -252,7 +252,7 @@ def target_detail(conn: sqlite3.Connection, target_id: int) -> dict | None:
         """
         SELECT f.* FROM findings f JOIN jobs j ON f.job_id = j.id
         WHERE j.target_id = ?
-        ORDER BY CASE f.triage_state WHEN 'reachable' THEN 0 WHEN 'uncertain' THEN 1
+        ORDER BY CASE f.triage_state WHEN 'true' THEN 0 WHEN 'uncertain' THEN 1
                                      WHEN 'pending' THEN 2 ELSE 3 END,
                  CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2
                                  WHEN 'low' THEN 3 ELSE 4 END

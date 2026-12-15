@@ -34,8 +34,8 @@ rows.append({"key": "custom.thing", "value": "1", "updated_by": "me", "updated_a
 sections = config_docs.sections(rows)
 ids = [s["id"] for s in sections]
 check("groups follow GROUPS order", ids == [
-    "queue", "worker", "updates", "recon", "scan", "triage", "llm", "sandbox", "scoring",
-    "notify", "other"], ids)
+    "queue", "worker", "updates", "recon", "scan", "triage", "review", "llm", "sandbox",
+    "scoring", "notify", "other"], ids)
 check("agent.* joins the sandbox group",
       any(i["key"] == "agent.max_steps" for i in sections[ids.index("sandbox")]["rows"]))
 check("only agent/sandbox live there",

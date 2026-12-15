@@ -100,19 +100,22 @@ Rules that keep it safe:
       wire.py               # dataclasses, session id, usage/tool-call parsing
       budget.py             # token cap + dollar windows, checked before every call
     agent/
-      loop.py               # tool-calling loop with step/time limits
+      loop.py               # tool-calling loop; unlimited limits, background message hook
       tools.py              # read / grep / write / edit / bash + path contract
+      subagents.py          # OpenCode-inspired background tasks + task/task_cancel tools
     queue/
       model.py              # vocabulary, eligibility and slot reads
       scheduler.py          # pump, preemption, leases, ensure_job
       commands.py           # play/pause/reorder/add, global pause, recon switch
     worker/
       runner.py             # the loop: heartbeat, update gate, scan, recon, sleep
-      lease.py              # identity, lease, take/stage/owned
+      lease.py              # identity, lease, take/stage/owned/touch
       job.py                # one job: fetch → scan → triage → report, retries
       fetch.py              # ls-remote sha, tarball, safe extract, LRU cache
       scanners.py           # ast-grep (+ gitleaks) → Candidate → findings
-      triage.py             # the triage session, save_finding, budget report
+      finding_tools.py      # save_finding rules + finish gate, shared by main and children
+      triage.py             # stage 1: batched verification, finish gate, delegation
+      review.py             # stage 2: risk-prioritised source review pass
     recon/
       agent.py              # the 4-hourly pass: queue snapshot → sources → add_target
       github.py             # unauth search/repo, rate buckets in SQLite
@@ -373,20 +376,20 @@ CREATE TABLE findings (
   -- stable across line drift: tool + rule + path + normalised snippet
   fingerprint  TEXT    NOT NULL,
   triage_state TEXT    NOT NULL DEFAULT 'pending'
-               CHECK (triage_state IN ('pending','reachable','unreachable','uncertain','duplicate')),
+               CHECK (triage_state IN ('pending','true','false','uncertain','duplicate')),
   created_at   INTEGER NOT NULL DEFAULT (unixepoch()*1000),
   UNIQUE (job_id, fingerprint)
 ) STRICT;
 
 CREATE INDEX idx_findings_job ON findings(job_id, triage_state);
-CREATE INDEX idx_findings_open ON findings(capability, severity) WHERE triage_state != 'unreachable';
+CREATE INDEX idx_findings_open ON findings(capability, severity) WHERE triage_state != 'false';
 
 CREATE TABLE triage_verdicts (
   id         INTEGER PRIMARY KEY,
   finding_id INTEGER NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
-  stage      INTEGER NOT NULL,                    -- 1 = cheap filter, 2 = deep read
+  stage      INTEGER NOT NULL,                    -- 1 = verification, 2 = source review
   model      TEXT NOT NULL,
-  verdict    TEXT NOT NULL CHECK (verdict IN ('reachable','unreachable','uncertain')),
+  verdict    TEXT NOT NULL CHECK (verdict IN ('true','false','uncertain','duplicate')),
   confidence REAL,
   reason     TEXT,
   evidence   TEXT,                                -- JSON: file:line refs the model cited
@@ -397,7 +400,7 @@ CREATE TABLE triage_verdicts (
 CREATE TABLE llm_calls (
   id            INTEGER PRIMARY KEY,
   job_id        INTEGER REFERENCES jobs(id) ON DELETE SET NULL,
-  purpose       TEXT NOT NULL,                    -- 'triage-l1' | 'triage-l2' | 'agent' | 'recon'
+  purpose       TEXT NOT NULL,                    -- 'triage' | 'review' | 'subagent' | 'recon' | 'gate'
   model         TEXT NOT NULL,
   tokens_in     INTEGER NOT NULL DEFAULT 0,
   tokens_out    INTEGER NOT NULL DEFAULT 0,
@@ -606,24 +609,72 @@ Term definitions belong in code with unit tests; this section is the contract, n
 
 ---
 
-## 8. Triage: one agent session per job
+## 8. Triage: verify every finding, then review the source
 
-Stage 0 is deterministic and free. Stage 1 is **one agent session per job**, not one call
-per finding: the marginal cost of the second finding in the same file is a few hundred
-tokens, while a fresh session pays for the system prompt again.
+Stage 0 is deterministic and free. The LLM work has two separate passes:
 
 | Stage | Input | Cost | Purpose |
 |---|---|---|---|
 | 0 | whole repo | 0 tokens | ast-grep + gitleaks produce candidate sinks |
-| 1 | top N candidates + the repo + a shell | budgeted | reachability, exploitability, severity |
+| 1 | candidates in batches of `triage.batch_size` + the repo + a shell | budgeted | one verdict per candidate: `true`, `false`, `uncertain`, `duplicate` |
+| 2 | the repo + stage-1 verdicts + a shell | budgeted | risk-prioritised source review for bugs the rules missed |
 
-The agent gets `read`, `grep`, `write`, `edit`, `bash`, `save_finding`, `finish`. It
-traces data flow, cites `path:line`, and uploads a verdict per candidate. `repo/` is
-read-only evidence; `work/` is writable scratch. Candidates it does not reach stay
-`pending` and are triaged next run — that is honest, and it keeps the budget bounded.
+**Verdict vocabulary.** `true` is a confirmed vulnerability: attacker-controlled
+input reaches the sink without an effective sanitizer and the code is reachable from
+a request handler, consumer, CLI or exported API; it needs `evidence` and `repro`.
+`false` is not a vulnerability or unreachable (test, dead code, sanitized, placeholder
+secret) and needs `evidence`. `uncertain` needs `evidence`; `duplicate` names the
+other candidate's fingerprint. Older builds used `reachable`/`unreachable`; those
+values are not migrated (the operator reset the old database) and a fresh schema uses
+`true`/`false` directly.
+
+**Stage 1 — batched verification.** The main verification agent gets `read`, `grep`,
+`write`, `edit`, `bash`, `save_finding`, `task`, `task_cancel` and `finish`. It
+receives at most `triage.batch_size` candidates (default 15; 0 = all pending) best
+severity first, and must save a verdict for every assigned fingerprint. `finish` is
+rejected while an assigned candidate is still `pending` or a background task is still
+running. A fresh session handles each batch and the outer loop keeps opening sessions
+for the next pending batch until none remain, so nothing is silently left pending. If
+two consecutive sessions make no progress the job fails honestly (`triage incomplete`)
+instead of being marked `done`. `save_finding` rejects an unknown fingerprint, requires
+`reason` for every verdict, `evidence` for `true`/`false`/`uncertain`, and `repro` for
+`true`; stage 1 is not allowed to insert new findings.
+
+**Background subagents (OpenCode-inspired).** `keikan/agent/subagents.py` adapts
+OpenCode's `task`/`subagent` tool design (anomalyco/opencode, MIT; attribution in
+README and the module header). `task(description, prompt, subagent_type, task_id?)`
+launches a child in a background thread and returns immediately with a `task_id`; the
+parent is told not to poll and gets the completion automatically as a user message
+shaped like `<subagent task_id="…" type="…" status="completed">` containing
+`<task_result>…</task_result>`. `task_cancel` cancels a running child; passing a
+finished `task_id` resumes it with its previous report replayed as context. Stage-1
+subagent types are `verifier` (verify assigned candidates and save verdicts) and
+`explorer` (read-only data-flow investigation). Each child has its own SQLite
+connection and LLM client, shares the job sandbox and counters, cannot spawn further
+children (depth 1), and is capped by `agent.max_subagents` (default 2, 0 disables
+delegation). A budget stop in a child sets a shared fatal reason that cancels the
+parent and siblings at the next step boundary and parks the job.
+
+**Stage 2 — risk-prioritised review.** After every candidate has a verdict, including
+when stage 0 found nothing (`review.enabled`, default true), a fresh session maps the
+attack surface in risk order: entry points and trust boundaries, auth/session/access
+control, injection and execution, secrets/crypto, concurrency/logic/memory, and
+cross-file gaps the single-file rules cannot see. It gets the same tools plus
+`save_finding` with new findings allowed, and can delegate `reviewer` and `explorer`
+children. New findings are inserted as `tool='agent'` and must be `true` (evidence and
+repro required) or `uncertain` (evidence required); false leads are dropped rather
+than stored. Existing findings are listed in the task so the reviewer does not
+re-report them. `review.model` picks its model and `review.instructions` appends
+operator steering, like `recon.instructions`.
 
 Hard rules (enforced in code, not in the prompt):
 
+- **No default step or wall-clock limit.** `agent.max_steps` and `agent.max_seconds`
+  default to `0` (unlimited) for main sessions and subagents; the dollar windows below
+  are the spend control. Setting either to a positive number still stops a session at
+  that limit. Every agent step calls `lease.touch()`, renewing the job lease and the
+  worker's `last_seen` row, and checks pause/preemption: a job that loses its slot
+  stops at the next step boundary and is parked, not marked done.
 - Every call is checked against `job.token_budget` **before** it leaves the process and
   reconciled against real usage afterwards. `0` on the job means unlimited, which is
   the default: the dollar windows below are the spend control that actually matters.
@@ -631,16 +682,17 @@ Hard rules (enforced in code, not in the prompt):
   without spending an attempt. A `budget_stop` row is written to `llm_calls`.
 - The dollar windows (`llm.limit_5h_usd`, `llm.limit_daily_usd`, `llm.limit_weekly_usd`,
   rolling) stop **everything**: the queue pump refuses to start, recon is skipped, and a
-  job whose triage hits the limit is parked instead of completed. A scan whose candidates
-  can never be judged is wasted CPU, so the deterministic stages are not an exception.
-  The lock is derived from spend on every tick, so the pipeline resumes by itself when
-  the window frees; a missing API key blocks the same way.
-- `triage.max_findings_per_job` caps how many candidates the model sees, best severity
-  first. A noisy rule cannot crowd out a real one.
-- **`reachable` requires evidence and reproduction.** `save_finding` rejects a reachable
-  verdict that has no `file:line` citation or no verification steps, while the model can
-  still fix it. A verdict nobody can reproduce is an opinion, and the report page says so
-  when an older row has neither.
+  job whose verification hits the limit with candidates still pending is parked instead
+  of completed. A scan whose candidates can never be judged is wasted CPU, so the
+  deterministic stages are not an exception. If phase 1 is already complete and the
+  separate review pass hits a window, the job is recorded `done` with the phase-1
+  verdicts and "source review stopped: …" in its summary rather than re-running review
+  forever. The lock is derived from spend on every tick, so the pipeline resumes by
+  itself when the window frees; a missing API key blocks the same way.
+- `true` requires evidence and reproduction. `save_finding` rejects it without a
+  `file:line` citation or verification steps, while the model can still fix it. A
+  verdict nobody can reproduce is an opinion, and the report page says so when an older
+  row has neither. `false` and `uncertain` require evidence too.
 
 The finding page is the deliverable, so each verdict carries a report:
 
@@ -671,7 +723,8 @@ request to an `opencode.ai` host:
 `x-opencode-session-id` mirrors the same value (some gateways read that spelling). The
 header is **only** sent to `opencode.ai` and subdomains: other gateways can reject
 unknown headers or trip a CORS preflight. One `LLM` instance is one conversation, so a
-triage session or a recon pass keeps a stable id for all of its steps.
+triage/review session, each subagent, or a recon pass keeps a stable id for all of its
+steps.
 
 The key comes from the environment, never the database: `OPENCODE_GO_API_KEY`, then
 `OPENCODE_API_KEY`, then `KEIKAN_LLM_KEY`. The wire model name drops the provider prefix
@@ -716,17 +769,28 @@ explicit way to run deterministic scans with no LLM at all.
 
 ## 9. Agent tool surface
 
-Tools are Python functions with JSON schemas, registered per session. Two surfaces exist,
-and they do not share state:
+Tools are Python functions with JSON schemas, registered per session. Main and child
+surfaces do not share state:
 
-**Triage** (one scan slot, one job): `read`, `grep`, `write`, `edit`, `bash`,
-`save_finding`, `finish`.
+**Verification main** (one scan slot, one job, one batch): `read`, `grep`, `write`,
+`edit`, `bash`, `save_finding`, `task`, `task_cancel`, `finish`.
+
+**Review main** (one job, after verification): the same surface, with `save_finding`
+allowing new `tool='agent'` findings as `true` or `uncertain`.
+
+**Background children** (depth 1): `verifier` gets file/shell + `save_finding` (stage 1)
++ `finish`; `reviewer` gets file/shell + `save_finding` (stage 2, new findings allowed)
++ `finish`; `explorer` gets file/shell + `finish` only. Children never get `task`.
 
 **Recon** (every 4 h): `github_search`, `github_repo`, `exa_search`, `add_target`, `finish`.
 
 Deliberately absent: `sql` (no raw DB access), a generic `http` tool (recon gets
 purpose-built clients with rate buckets), an `add_target` for triage (it reports, it does
 not schedule), and anything that can submit to a bounty platform.
+
+The `task`/subagent structure (background launch, task ids, automatic completion
+messages, resuming by task id) is adapted from OpenCode's `subagent` tool
+(anomalyco/opencode, MIT); the notice is in `THIRD_PARTY_NOTICES.md`.
 
 Every tool result is capped at 24 KB. A tool that raises becomes an `error` result so the
 model can recover; a transport failure ends the session without touching job state.
@@ -846,8 +910,8 @@ VM.
 | Scan metadata | `jobs.branch` + `jobs.committed_at`, rendered as `branch/YYYY-MM-DD` | per-run, not per-repo: a rescan on another branch is different work; untouched targets show nothing |
 | Commit placeholder | `commit_sha = ''` means "unresolved" | one `UNIQUE(target_id, '')` row also acts as the duplicate-enqueue guard |
 | Scheduler ownership | `pump()` in the web process; the worker adopts the claim | one scheduler, one executor; the worker calls the same pump when the web is down, so the queue never stalls on a dead dashboard |
-| Pause semantics | checked between stages; the job returns to `queued` with its hold | a paused scan restarts at the next stage boundary, not the middle; the cached checkout makes that cheap |
-| Triage shape | one agent session per job, tools instead of per-finding prompts | reachability needs a shell and a grep, not a 40-line window; the budget gate, not the prompt, is what bounds cost |
+| Pause semantics | checked at every agent step via `lease.touch` and between stages; the job returns to `queued` with its hold | long unlimited sessions release the slot at the next step boundary, not after the whole repository; the cached checkout makes restart cheap |
+| Triage shape | batched verification with a finish gate + background subagents, then a separate risk-prioritised review pass | every candidate gets a saved `true`/`false`/`uncertain` verdict; a job never ends `done` with pending candidates; the main agent chooses when to delegate (OpenCode-style `task`) while the dollar gate bounds cost |
 | LLM provider | OpenCode Go, OpenAI-compatible, `x-opencode-session` per conversation | no SDK, no pydantic, one HTTP file; the session header is required by the service and is host-gated |
 | Sandbox | bwrap user namespace + per-job rootfs copy | no Docker; `apt`/`npm` work because the job owns a throwaway root; deleted on finish and swept at boot |
 | Recon | agent pass every 4 h, GitHub + Exa MCP, capped additions | the queue stays full without a polling loop, and growth is bounded so it can still drain |

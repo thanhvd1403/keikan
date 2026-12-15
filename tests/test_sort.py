@@ -23,10 +23,10 @@ jid = conn.execute(
     "VALUES (?, 'abc', 'done', 0) RETURNING id", (tid,)).fetchone()[0]
 
 rows = [
-    ("low", "low.py", 3000, "reachable"),
-    ("critical", "crit.py", 1000, "reachable"),
+    ("low", "low.py", 3000, "true"),
+    ("critical", "crit.py", 1000, "true"),
     ("high", "high.py", 2000, "pending"),
-    ("medium", "med.py", 4000, "unreachable"),
+    ("medium", "med.py", 4000, "false"),
 ]
 for i, (sev, p, ts, state) in enumerate(rows):
     conn.execute(
@@ -65,9 +65,9 @@ check("comma string works too",
       order(sort="severity", severity="critical,low") == ["critical", "low"])
 check("triage list unions states",
       [r["triage_state"] for r in findings_list(
-          conn, triage=["reachable", "unreachable"], sort="severity")]
-      == ["reachable", "unreachable", "reachable"])
-check("'open' expands to pending/uncertain/reachable (not unreachable)",
+          conn, triage=["true", "false"], sort="severity")]
+      == ["true", "false", "true"])
+check("'open' expands to pending/uncertain/true (not false)",
       [r["severity"] for r in findings_list(conn, triage=["open"], sort="found")]
       == ["low", "high", "critical"])
 check("empty list means any",
@@ -75,7 +75,7 @@ check("empty list means any",
       == ["medium", "low", "high", "critical"])
 check("severity + triage compose",
       [r["path"] for r in findings_list(
-          conn, triage=["reachable"], severity=["critical", "low"], sort="severity")]
+          conn, triage=["true"], severity=["critical", "low"], sort="severity")]
       == ["crit.py", "low.py"])
 
 paths = [r["path"] for r in findings_list(conn, triage="", sort="found")]

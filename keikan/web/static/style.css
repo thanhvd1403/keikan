@@ -247,8 +247,8 @@ pre.code { background: var(--bg-deep); border: 1px solid var(--line);
 .badge.low      { --c: var(--blue); }
 .badge.info     { --c: var(--sky); }
 
-.badge.reachable   { --c: var(--green); }
-.badge.unreachable { --c: var(--muted-2); }
+.badge.true         { --c: var(--green); }
+.badge.false        { --c: var(--muted-2); }
 .badge.uncertain   { --c: var(--yellow); }
 .badge.pending     { --c: var(--blue); }
 .badge.duplicate   { --c: var(--muted-2); }

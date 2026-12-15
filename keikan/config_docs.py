@@ -33,6 +33,9 @@ GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ("triage", "Triage",
      "The LLM agent that verifies scanner candidates and writes the report.",
      ("triage",)),
+    ("review", "Review",
+     "The second agent pass that looks for bugs the scanner rules missed.",
+     ("review",)),
     ("llm", "LLM endpoint",
      "Which gateway and model to call, and how much money may be spent.",
      ("llm",)),
@@ -115,16 +118,20 @@ KEYS: dict[str, str] = {
 
     # triage
     "triage.enabled": "Run the LLM agent over scanner candidates. Off = deterministic scans, LLM or not.",
-    "triage.l1_model": "Model for the triage agent's single pass.",
-    "triage.l2_model": "Reserved for a second pass; the current flow is one pass.",
+    "triage.l1_model": "Model for the verification agent.",
     "triage.budget_per_target": "Token budget for one job. 0 = unlimited.",
-    "triage.max_stage2_per_job": "Intended second-pass cap; the current flow is one pass.",
-    "triage.max_findings_per_job": "Candidates handed to the agent per job, highest severity first.",
+    "triage.batch_size": "Candidates per verification session; the job loops until none are pending. 0 = all.",
     "triage.model": "Override for the triage model; empty uses triage.l1_model.",
 
+    # review
+    "review.enabled": "Run the source-review pass after every scanner candidate has a verdict.",
+    "review.model": "Model for the source-review pass; empty uses triage.model or triage.l1_model.",
+    "review.instructions": "Extra guidance appended to the review system prompt. Plain text; empty = defaults only.",
+
     # agent / sandbox
-    "agent.max_steps": "Tool calls allowed in one triage session.",
-    "agent.max_seconds": "Wall-clock limit for one triage or recon session.",
+    "agent.max_steps": "Steps allowed in one main agent session; 0 = unlimited.",
+    "agent.max_seconds": "Wall-clock limit for one agent session; 0 = unlimited.",
+    "agent.max_subagents": "Background subagents a main agent may run at once; 0 disables delegation.",
     "agent.bash_timeout_s": "Kill a single bash command after this many seconds.",
     "agent.max_output_kb": "Trim tool output above this size before it reaches the model.",
     "agent.bash_net": "Allow network inside bash; apt, npm and pip need it.",
@@ -152,6 +159,7 @@ KEYS: dict[str, str] = {
 # so the database stays uniform while the editor stays readable.
 TEXT_KEYS = frozenset({
     "recon.instructions",
+    "review.instructions",
 })
 
 # Optional second line shown under the editor for keys where the obvious reading is
@@ -160,6 +168,9 @@ HINTS: dict[str, str] = {
     "recon.instructions":
         "Appended to the system prompt on every pass. GitHub search hides repos below "
         "recon.min_stars, so lower that floor too if you want small repositories.",
+    "review.instructions":
+        "Appended to the source-review system prompt on every job, after the built-in "
+        "risk-priority guidance.",
 }
 
 # Keys that exist but are not read by the current pipeline. Shown with a tag so
@@ -169,8 +180,6 @@ UNUSED = frozenset({
     "queue.defer_days_after_failure",
     "recon.sources",
     "recon.max_per_run",
-    "triage.l2_model",
-    "triage.max_stage2_per_job",
 })
 
 

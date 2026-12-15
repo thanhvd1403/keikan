@@ -115,7 +115,7 @@ def runtime(conn: sqlite3.Connection) -> dict:
                (SELECT COUNT(*) FROM jobs WHERE state IN
                   ('claimed','fetching','scanning','triaging','reporting')) AS running,
                (SELECT COUNT(*) FROM findings WHERE triage_state='pending') AS pending,
-               (SELECT COUNT(*) FROM findings WHERE triage_state='reachable') AS reachable
+               (SELECT COUNT(*) FROM findings WHERE triage_state='true') AS true_count
         """
     ).fetchone()
     return {
