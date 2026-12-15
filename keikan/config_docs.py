@@ -140,7 +140,7 @@ KEYS: dict[str, str] = {
     "sandbox.rootfs": "Base rootfs copied per job; build it with sudo ops/mkrootfs.sh.",
     "sandbox.mem_mb": "Memory cap for the sandbox, so the host stays under 500 MB.",
     "sandbox.cpu_percent": "CPU cap for the sandbox, as a percentage of one core.",
-    "sandbox.min_free_mb": "Refuse to copy a rootfs when free disk is below this.",
+    "sandbox.min_free_mb": "Refuse to copy a rootfs when free disk is below this; 0 disables the check.",
     "sandbox.keep_env": "Keep the per-job rootfs after the scan, for debugging.",
 
     # notify

@@ -142,7 +142,8 @@ def copy_rootfs(conn: sqlite3.Connection, base: pathlib.Path,
     `sandbox.min_free_mb` guard is here rather than in the caller so no path to the
     copy can skip it.
     """
-    need_mb = int(cfg.get(conn, "sandbox.min_free_mb", 1500) or 1500)
+    raw = cfg.get(conn, "sandbox.min_free_mb", 1500)
+    need_mb = 1500 if raw is None else int(raw)
     free_mb = shutil.disk_usage(dest.parent).free // (1024 * 1024)
     if free_mb < need_mb:
         raise SandboxError(f"only {free_mb} MB free; refusing to copy a rootfs "

@@ -297,7 +297,7 @@ and tracked in `schema_meta`.
 edited in place rather than migrated. Recreate the state database and let keikan refill
 it: stop both services, move `/var/lib/keikan/state.db*` aside (or delete them), keep
 `/etc/keikan/env`, then `systemctl start keikan-web keikan-worker` (the web unit runs
-`execstartpre` `init`; or run `keikan init` by hand). Old `var/` job dirs and the repo
+`ExecStartPre` `init`; or run `keikan init` by hand). Old `var/` job dirs and the repo
 cache can stay.
 
 ## What the dashboard does
