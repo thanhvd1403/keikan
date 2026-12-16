@@ -58,6 +58,8 @@
     <span class="badge medium">paused</span>
   {% elif target.job_state in ('claimed','fetching','scanning','triaging','reporting') %}
     <span class="badge active">running</span>
+  {% elif target.last_state == 'done' %}
+    <span class="badge done">finished</span>
   {% elif target.last_scan_at %}
     <span class="badge">idle</span>
   {% else %}

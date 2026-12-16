@@ -254,10 +254,15 @@ the other one later" — the parked job keeps a `preempt` mark and loses nothing
 turn. Dragging the *running* row down means "I am done with this": the job gets an
 operator hold, so it will not silently restart when its old position comes round again.
 
-**Numbers are gapless across both lanes, excluding the runner (`▶`).** A row that cannot run right now
-says why instead of leaving a gap: `paused`, or `scanned` (finished, not yet due for a rescan). A failed
-job does not stay in the queue at all — exhausting its attempts parks the target in Deferred — so the
-only way to have zero running tasks is the global switch.
+**Numbers are gapless across both lanes, excluding the runner (`▶`) and Finished.** A target whose
+latest job is `done` and whose rescan window is not open yet leaves the boards for the collapsed
+**Finished** list between the queue and Deferred. Its rows are compact: repo name, a `finished` tag,
+the latest job's finding count (and true badge when non-zero), and one requeue button (the same
+`play` action, moving it to the top of the prioritized queue with a fresh job). Once
+`queue.rescan_after_days` opens, the target returns to its board for the normal rescan. A row that
+cannot run right now says why instead of leaving a gap: `paused` or `finished`. A failed job does not
+stay in the queue at all — exhausting its attempts parks the target in Deferred — so the only way to
+have zero running tasks is the global switch.
 
 The two boards stay continuous because the runner always lives in the prioritized lane; an agent item
 that takes the slot is promoted there first, then repositioned.
@@ -304,10 +309,11 @@ operator in control of re-enabling it.
 Reorder is sent as the **full ordered id list** for the lane and checked against the server's
 current set, so a stale tab gets a 409 instead of silently dropping rows.
 
-Layout invariant: every queue row renders **five grid cells** — grip, index, main, findings
-badges, actions. Rows that cannot be dragged (deferred, removed) emit an empty `.grip-spacer`
-instead of omitting the cell. Omitting it shifts every column left, which is exactly how the
-deferred list broke on narrow screens.
+Layout invariant: every board/deferred/removed row renders **four grid cells** — leading
+number/static slot, main, findings badges, actions. Rows that cannot be dragged emit the same static
+slot instead of omitting the cell, otherwise every column shifts left (which is how the deferred
+list broke on narrow screens). Finished rows are the one deliberately compact variant: main,
+finding count, and its single requeue action, no drag slot or metadata.
 
 -- ---------------------------------------------------------------- jobs
 -- One (target, commit) unit of work. Idempotent: rescanning an unchanged commit is a no-op.

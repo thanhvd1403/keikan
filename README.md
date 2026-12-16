@@ -307,7 +307,7 @@ cache can stay.
 | Page | State |
 |---|---|
 | Overview | counts, both lanes, runtime strip (worker / LLM / ast-grep / sandbox / disk), event feed |
-| Queue | two boards, drag or arrow reorder, icon actions, `recon now` button, deferred and removed collapsed below |
+| Queue | two boards, drag or arrow reorder, icon actions, `recon now` button; collapsed Finished (finding counts + one requeue) above Deferred and Removed |
 | Target | jobs, findings, recon signals (advisory, bounty + bounty detail / "no bounty"), one timeline of scan + LLM + shell activity |
 | Findings | filter by triage / severity / capability |
 | Finding | severity, verdict, the agent's write-up, evidence citations, snippet, verdict history |

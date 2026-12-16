@@ -14,7 +14,7 @@
 {#
   Exactly one item can run, so there are only two states worth showing:
     pause   this job is running right now
-    play    everything else — queued, paused, scanned before, or never started.
+    play    everything else — queued, paused, finished before, or never started.
             Play always means the same thing: move to the top and run now.
 #}
 {% macro primary(t, next_path) -%}
@@ -104,6 +104,26 @@
 </li>
 {%- endmacro %}
 
+{% macro finished_row(t, next_path) -%}
+<li class="qitem finished" data-id="{{ t.id }}">
+  <div class="qmain">
+    <div class="qname-line">
+      <a class="qname" href="/targets/{{ t.id }}">{{ t.owner }}/{{ t.repo }}</a>
+      <span class="tag state-finished" title="finished {{ t.last_finished|ago }}">finished</span>
+    </div>
+  </div>
+
+  <div class="qfind">
+    <span class="fin-count" title="findings in the finished scan">{{ t.last_findings }} finding{{ '' if t.last_findings == 1 else 's' }}</span>
+    {% if t.last_true_count %}<span class="badge true" title="{{ t.last_true_count }} true finding{{ '' if t.last_true_count == 1 else 's' }}">{{ t.last_true_count }} true</span>{% endif %}
+  </div>
+
+  <div class="qacts">
+    {{ action(t.id, 'play', 'play', 'Queue again — move to the top of the Prioritized Queue and run now', next_path, 'is-play') }}
+  </div>
+</li>
+{%- endmacro %}
+
 {% macro board(lane, rows, title, hint, empty, next_path, positions, running=None, blocked=None) -%}
 <section class="board">
   <header class="board-head">
@@ -147,6 +167,17 @@
          'Found by recon. The top item is promoted here before it runs.',
          'Empty. Recon refills this on its next pass.',
          '/queue', positions, running, blocked) }}
+
+{% if finished %}
+<details class="fold finished-fold" id="finished">
+  <summary>Finished <span class="pill">{{ finished|length }}</span></summary>
+  <ul class="qlist">
+    {% for t in finished %}
+      {{ finished_row(t, '/queue') }}
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
 
 {% if deferred %}
 <details class="fold" id="deferred">

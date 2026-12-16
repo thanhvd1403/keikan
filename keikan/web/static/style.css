@@ -176,7 +176,7 @@ tr.dim td { opacity: .55; }
 .tag.state-failed { color: var(--red);
   border-color: color-mix(in srgb, var(--red) 40%, transparent);
   background: color-mix(in srgb, var(--red) 11%, transparent); }
-.tag.state-scanned { color: var(--muted-2);
+.tag.state-finished { color: var(--muted-2);
   border-color: color-mix(in srgb, var(--muted-2) 40%, transparent);
   background: color-mix(in srgb, var(--muted-2) 11%, transparent); }
 .tag.state-retry { color: var(--yellow);
@@ -436,6 +436,16 @@ label { display: block; color: var(--muted); font-size: 10.5px; text-transform: 
   opacity: .95;
 }
 .qitem.deferred { border-style: dashed; }
+/* Finished rows are a compact archive: name + finding count + one requeue button. */
+.qitem.finished {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  column-gap: 10px;
+  padding: 7px 10px 7px 14px;
+}
+.qitem.finished .qfind { gap: 6px; }
+.fin-count { font: 11.5px var(--mono); color: var(--muted-2); white-space: nowrap; }
+.qitem.finished .qacts .act button { width: 28px; height: 28px; }
+.finished-fold .qlist { gap: 4px; }
 html.is-dragging { user-select: none; cursor: grabbing; }
 html.is-dragging .qitem.dragging { cursor: grabbing; }
 
@@ -605,6 +615,11 @@ td.bad { color: var(--red); }
   }
   .qnum { min-height: 30px; }
   .qacts button, .act button, .icon { width: 34px; height: 34px; }
+  /* Keep the finished row on one line on narrow screens too. */
+  .qitem.finished { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .qitem.finished .qacts {
+    grid-column: auto; border-top: none; padding-top: 0; margin-top: 0;
+  }
 
   th, td { padding: 8px 10px; }
   .hide-sm { display: none; }

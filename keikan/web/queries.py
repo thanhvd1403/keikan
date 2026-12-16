@@ -51,7 +51,28 @@ _TARGET_COLUMNS = """
   (SELECT COUNT(*) FROM findings f JOIN jobs j ON f.job_id = j.id
      WHERE j.target_id = t.id AND f.triage_state = 'true') AS true_count,
   (SELECT COUNT(*) FROM findings f JOIN jobs j ON f.job_id = j.id
-     WHERE j.target_id = t.id AND f.triage_state IN ('pending','uncertain')) AS pending
+     WHERE j.target_id = t.id AND f.triage_state IN ('pending','uncertain')) AS pending,
+  (SELECT COUNT(*) FROM findings f WHERE f.job_id = (
+     SELECT j.id FROM jobs j WHERE j.target_id = t.id ORDER BY j.id DESC LIMIT 1
+  )) AS last_findings,
+  (SELECT COUNT(*) FROM findings f WHERE f.job_id = (
+     SELECT j.id FROM jobs j WHERE j.target_id = t.id ORDER BY j.id DESC LIMIT 1
+  ) AND f.triage_state = 'true') AS last_true_count
+"""
+
+
+def _rescan_ms(conn: sqlite3.Connection) -> int:
+    days = int(cfg.get(conn, "queue.rescan_after_days", 14) or 14)
+    return days * 86_400_000
+
+
+# A done target stays out of the queue boards until its rescan window opens: it
+# lives in the Finished list instead. Matches eligible_targets' rescan branch.
+_FINISHED_SQL = """
+  COALESCE((SELECT j.state FROM jobs j WHERE j.target_id = t.id
+            ORDER BY j.id DESC LIMIT 1), '') = 'done'
+  AND COALESCE((SELECT j.finished_at FROM jobs j WHERE j.target_id = t.id
+                ORDER BY j.id DESC LIMIT 1), 0) >= unixepoch()*1000 - ?
 """
 
 
@@ -75,10 +96,26 @@ def board(conn: sqlite3.Connection, lane: str, limit: int = 300) -> list[sqlite3
         SELECT {_TARGET_COLUMNS}
         FROM targets t
         WHERE t.state = 'active' AND t.lane = ? AND t.deferred_at IS NULL
+          AND NOT ({_FINISHED_SQL})
         ORDER BY t.position, t.id
         LIMIT ?
         """,
-        (lane, limit),
+        (lane, _rescan_ms(conn), limit),
+    ).fetchall()
+
+
+def finished_targets(conn: sqlite3.Connection, limit: int = 300) -> list[sqlite3.Row]:
+    """Scanned recently enough that the rescan window is not open yet."""
+    return conn.execute(
+        f"""
+        SELECT {_TARGET_COLUMNS}
+        FROM targets t
+        WHERE t.state = 'active' AND t.deferred_at IS NULL
+          AND ({_FINISHED_SQL})
+        ORDER BY last_finished DESC, t.id DESC
+        LIMIT ?
+        """,
+        (_rescan_ms(conn), limit),
     ).fetchall()
 
 
@@ -112,6 +149,7 @@ def boards(conn: sqlite3.Connection) -> dict:
     return {
         "user": board(conn, "user"),
         "agent": board(conn, "agent"),
+        "finished": finished_targets(conn),
         "deferred": deferred_targets(conn),
         "removed": removed_targets(conn),
         "positions": queue_positions(conn),
@@ -125,13 +163,14 @@ def _queue_order(conn: sqlite3.Connection, exclude: int | None = None) -> list[i
     return [
         r["id"]
         for r in conn.execute(
-            """
-            SELECT id FROM targets
-            WHERE state = 'active' AND deferred_at IS NULL
-              AND (? IS NULL OR id <> ?)
-            ORDER BY (lane = 'user') DESC, position, id
+            f"""
+            SELECT t.id FROM targets t
+            WHERE t.state = 'active' AND t.deferred_at IS NULL
+              AND (? IS NULL OR t.id <> ?)
+              AND NOT ({_FINISHED_SQL})
+            ORDER BY (t.lane = 'user') DESC, t.position, t.id
             """,
-            (exclude, exclude),
+            (exclude, exclude, _rescan_ms(conn)),
         )
     ]
 
@@ -174,7 +213,7 @@ def blocked_reasons(conn: sqlite3.Connection) -> dict[int, str]:
         if row["last_state"] == "failed":
             reasons[row["id"]] = "failed"
         elif row["last_state"] == "done":
-            reasons[row["id"]] = "scanned"
+            reasons[row["id"]] = "finished"
         elif row["last_state"] == "queued":
             # queued but not eligible can only mean a retry backoff
             reasons[row["id"]] = "retry"

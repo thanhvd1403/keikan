@@ -48,15 +48,23 @@ def parse_repo(text: str) -> tuple[str, str, str, str]:
 
 
 def _ordered_ids(conn: sqlite3.Connection, lane: str) -> list[int]:
+    rescan_ms = int(cfg.get(conn, "queue.rescan_after_days", 14) or 14) * 86_400_000
     return [
         r["id"]
         for r in conn.execute(
             """
-            SELECT id FROM targets
-            WHERE state = 'active' AND lane = ? AND deferred_at IS NULL
-            ORDER BY position, id
+            SELECT t.id FROM targets t
+            WHERE t.state = 'active' AND t.lane = ? AND t.deferred_at IS NULL
+              AND NOT (
+                COALESCE((SELECT j.state FROM jobs j WHERE j.target_id = t.id
+                          ORDER BY j.id DESC LIMIT 1), '') = 'done'
+                AND COALESCE((SELECT j.finished_at FROM jobs j WHERE j.target_id = t.id
+                              ORDER BY j.id DESC LIMIT 1), 0)
+                    >= unixepoch()*1000 - ?
+              )
+            ORDER BY t.position, t.id
             """,
-            (lane,),
+            (lane, rescan_ms),
         )
     ]
 
