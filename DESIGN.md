@@ -676,6 +676,17 @@ Hard rules (enforced in code, not in the prompt):
   that limit. Every agent step calls `lease.touch()`, renewing the job lease and the
   worker's `last_seen` row, and checks pause/preemption: a job that loses its slot
   stops at the next step boundary and is parked, not marked done.
+- **Context window and compaction.** `agent.context_tokens` (default 600000; 0
+  disables) bounds each model request. Before a call whose estimated prompt exceeds
+  it, `keikan/agent/compact.py` replaces older history with a structured checkpoint
+  summary using the OpenCode compaction algorithm (anomalyco/opencode, MIT; notice in
+  `THIRD_PARTY_NOTICES.md`). It keeps the newest `agent.compact_keep_tokens` (default
+  15000) verbatim beside the summary, updates an existing checkpoint rather than
+  rewriting it, nudges a reply that skips the summary template once, and shortens old
+  exchanges oldest-first (clip tool outputs, omit tool outputs, user text only, omit)
+  when the summary request itself does not fit. The summary call is billed like any
+  other LLM call and respects the dollar windows; a compaction that cannot fit or
+  misses the template twice ends the session honestly as an error.
 - Every call is checked against `job.token_budget` **before** it leaves the process and
   reconciled against real usage afterwards. `0` on the job means unlimited, which is
   the default: the dollar windows below are the spend control that actually matters.
@@ -795,6 +806,11 @@ messages, resuming by task id) is adapted from OpenCode's `subagent` tool
 
 Every tool result is capped at 24 KB. A tool that raises becomes an `error` result so the
 model can recover; a transport failure ends the session without touching job state.
+When a session configured with a finish tool replies in prose without any tool call and
+no background child is active, the loop nudges it to call `finish` (up to twice) instead
+of ending as `no_finish`; only a model that keeps ignoring the contract stops that way.
+Setting `llm.max_output_tokens` to 0 (the default) omits `max_tokens` from the request
+entirely; a positive value restores the per-completion cap.
 
 ### Recon
 

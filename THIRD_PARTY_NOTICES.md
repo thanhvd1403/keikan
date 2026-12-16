@@ -4,16 +4,24 @@ keikan is licensed under AGPL-3.0-only (see [LICENSE](LICENSE)). Third-party
 components keep their own licences. The ones that influence source in this repository
 are listed here; package dependencies keep their own licence files in `.venv`.
 
-## OpenCode — background subagent/task tool
+## OpenCode — background subagent/task tool and context compaction
 
 `keikan/agent/subagents.py` and the `task`/`task_cancel` tool structure in
 `keikan/worker/triage.py` and `keikan/worker/review.py` are adapted from OpenCode's
 `subagent` tool (background launch, task ids, immediate running acknowledgement,
-automatic `<subagent>` completion messages, resuming by task id):
+automatic `<subagent>` completion messages, resuming by task id).
+
+`keikan/agent/compact.py` is adapted from OpenCode's session compaction: the
+structured summary template and update prompt, the one-nudge template retry, keeping
+the newest `keep` tokens verbatim beside the summary, and shortening old exchanges
+oldest-first (tool outputs clipped, tool outputs removed, user text only, omitted)
+when the summary request itself does not fit.
 
 - Upstream: https://github.com/anomalyco/opencode
-- Reference file: `packages/core/src/tool/plugin/subagent.ts` at tag `v2.0.30`
-  (and the `task` tool in `packages/opencode/src/tool/task.ts`)
+- Reference files: `packages/core/src/tool/plugin/subagent.ts` at tag `v2.0.30`
+  (and the `task` tool in `packages/opencode/src/tool/task.ts`); compaction from
+  `packages/core/src/session/compaction.ts` on `dev` (read 2026-12-16) and
+  `services/site/src/docs/content/compaction.mdx`
 - Licence: MIT
 
 ```

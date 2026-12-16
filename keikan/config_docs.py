@@ -88,6 +88,8 @@ KEYS: dict[str, str] = {
     "llm.limit_5h_usd": "Rolling 5-hour spend cap. At the cap, all scanning stops. 0 = unlimited.",
     "llm.limit_daily_usd": "Rolling 24-hour spend cap. At the cap, all scanning stops. 0 = unlimited.",
     "llm.limit_weekly_usd": "Rolling 7-day spend cap. At the cap, all scanning stops. 0 = unlimited.",
+    "agent.context_tokens": "Compaction threshold in estimated tokens; 0 = never compact.",
+    "agent.compact_keep_tokens": "Newest conversation tokens kept verbatim beside a compaction summary.",
 
     # scoring
     "scoring.weights": "Points each signal contributes to a target's priority; higher sorts first.",

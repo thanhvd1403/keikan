@@ -74,4 +74,23 @@ assert any("<subagent" in str(m.get("content") or "") for m in second_messages),
 assert any(m.get("role") == "assistant" and "waiting for child" in m.get("content", "")
            for m in second_messages), second_messages
 print("  report delivered after one wait; steps:", res.steps)
+
+print("T4 prose without finish is nudged to call finish")
+llm = ScriptLLM([Reply(text="all done", tool_calls=[], finish_reason="stop"),
+                 finish_call()])
+res = loop_run(llm, tools, "sys", "task", finish_tool="finish")
+assert res.stopped == "done" and res.steps == 2 and llm.n == 2, (res, llm.n)
+nudge_msgs = llm.seen[1]
+assert any(m.get("role") == "user" and "finish" in str(m.get("content", ""))
+           for m in nudge_msgs), nudge_msgs
+assert any(m.get("role") == "assistant" and "all done" in m.get("content", "")
+           for m in nudge_msgs), nudge_msgs
+print("  nudged once, then finish accepted")
+
+print("T5 repeated prose still terminates after the bounded nudges")
+llm = ScriptLLM([Reply(text="still prose", tool_calls=[], finish_reason="stop")])
+res = loop_run(llm, tools, "sys", "task", finish_tool="finish")
+assert res.stopped == "no_finish" and res.summary == "still prose", res
+assert llm.n == 3, llm.n   # initial answer + 2 nudges
+print("  terminated no_finish after", llm.n, "calls")
 print("\nOK")

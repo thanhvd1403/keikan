@@ -230,7 +230,9 @@ with no unit file involved. Undo with `tailscale serve --http=80 off`.
    pass after every scanner candidate has a verdict. `review.instructions` steers its
    risk priorities; `agent.max_subagents` (default 2, 0 = off) caps background children.
    Step and wall-clock limits default to 0 (unlimited); set `agent.max_steps` /
-   `agent.max_seconds` only if you want a per-session cap. The dollar windows remain the
+   `agent.max_seconds` only if you want a per-session cap. Context compaction triggers
+   at `agent.context_tokens` (default 600000; 0 = off) and keeps the newest
+   `agent.compact_keep_tokens` (default 15000) verbatim. The dollar windows remain the
    real brake.
 
 ### Memory

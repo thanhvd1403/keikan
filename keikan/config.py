@@ -110,6 +110,8 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     # --- agent / sandbox ---------------------------------------------------
     "agent.max_steps": 0,                # 0 = unlimited
     "agent.max_seconds": 0,              # 0 = unlimited
+    "agent.context_tokens": 600000,      # compact before a call above this; 0 = never compact
+    "agent.compact_keep_tokens": 15000,  # newest tokens kept verbatim beside the summary
     "agent.max_subagents": 2,            # concurrent background subagents; 0 = no delegation
     "agent.bash_timeout_s": 120,
     "agent.max_output_kb": 32,

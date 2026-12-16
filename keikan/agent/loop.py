@@ -21,9 +21,12 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
+from . import compact as compaction
+
 log = logging.getLogger("keikan.agent")
 
 MAX_TOOL_CHARS = 24_000     # one bad `read` must not eat the context window
+MAX_FINISH_NUDGES = 2       # prose without tool calls gets asked to call `finish`
 
 
 @dataclass
@@ -92,6 +95,7 @@ class AgentResult:
     error: str = ""
     finished: bool = False
     tool_calls: int = 0
+    compactions: int = 0
     log: list[str] = field(default_factory=list)
 
 
@@ -114,6 +118,8 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
         on_step: Callable[[int, str], None] | None = None,
         should_stop: Callable[[], str | None] | None = None,
         background: BackgroundLike | None = None,
+        context_tokens: int | None = None,
+        compact_keep_tokens: int | None = None,
         ) -> AgentResult:
     """Run one conversation. ``0``/``None`` for a limit means unlimited.
 
@@ -123,6 +129,19 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
     instead of ending the session with work in flight.
     """
     from ..llm import BudgetStop, LLMError
+    from ..llm.wire import estimate_tokens
+
+    conf = getattr(llm, "conf", None) or {}
+    if context_tokens is None:
+        try:
+            context_tokens = int(conf.get("agent.context_tokens", 600_000) or 0)
+        except (TypeError, ValueError):
+            context_tokens = 600_000
+    if compact_keep_tokens is None:
+        try:
+            compact_keep_tokens = int(conf.get("agent.compact_keep_tokens", 15_000) or 0)
+        except (TypeError, ValueError):
+            compact_keep_tokens = 15_000
 
     messages: list[dict] = [
         {"role": "system", "content": system},
@@ -132,6 +151,7 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
     started = time.monotonic()
     schemas = tools.openai()
     step = 0
+    nudges = 0
 
     while True:
         if max_seconds and time.monotonic() - started > max_seconds:
@@ -152,6 +172,37 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
         if max_steps and step >= max_steps:
             result.stopped = "max_steps"
             break
+
+        if context_tokens and estimate_tokens(messages, schemas) > context_tokens:
+            before = estimate_tokens(messages, schemas)
+            try:
+                messages, meta = compaction.compact(
+                    llm, messages, context_tokens=context_tokens,
+                    keep_tokens=compact_keep_tokens,
+                )
+            except BudgetStop as exc:
+                result.stopped = "budget"
+                result.error = str(exc)
+                break
+            except LLMError as exc:
+                result.stopped = "error"
+                result.error = f"compaction failed: {exc}"
+                break
+            except compaction.CompactionError as exc:
+                result.stopped = "error"
+                result.error = f"compaction failed: {exc}"
+                break
+            result.compactions += 1
+            after = estimate_tokens(messages, schemas)
+            log.info("context compacted: %s -> %s estimated tokens (%s)",
+                     before, after, meta)
+            if after > context_tokens:
+                result.stopped = "error"
+                result.error = (
+                    f"compaction failed: still {after} estimated tokens "
+                    f"(limit {context_tokens})"
+                )
+                break
 
         step += 1
         result.steps = step
@@ -181,6 +232,19 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
                 # assistant turn, wait for the next completion, and continue.
                 messages.append({"role": "assistant", "content": reply.text or ""})
                 background.wait(timeout=1.0)
+                continue
+            if finish_tool and nudges < MAX_FINISH_NUDGES:
+                # A prose-only answer is not a session end while a finish contract
+                # exists: ask for the tool call instead of silently stopping as
+                # no_finish. Bounded so a stubborn model still terminates.
+                nudges += 1
+                messages.append({"role": "assistant", "content": reply.text or ""})
+                messages.append({
+                    "role": "user",
+                    "content": (f"You replied without calling the `{finish_tool}` tool. "
+                                f"Call `{finish_tool}` now with a concise summary of "
+                                "what you did and what remains."),
+                })
                 continue
             result.summary = reply.text.strip()
             result.stopped = "no_finish"
