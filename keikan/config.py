@@ -45,7 +45,7 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     "llm.model": "deepseek-v4.1-flash",
     "llm.providers": ["opencode-go", "opencode"],  # stripped from the wire model name
     "llm.timeout_s": 120,
-    "llm.max_output_tokens": 2048,
+    "llm.max_output_tokens": 0,       # 0 = no cap (max_tokens omitted from the request)
 
     # Prices per 1M tokens, only used when the provider does not report a cost.
     # OpenCode Go reports `opencode.list_cost` on every response, so these can stay 0.

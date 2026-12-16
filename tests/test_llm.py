@@ -71,12 +71,13 @@ RESPONSES = [
                "opencode": {"tokens": {"input": 10, "output": 5, "cache_read": 0,
                                        "cache_write_5m": 100, "cache_write_1h": 50}}}},
 ]
-state = {"i": 0}
+state = {"i": 0, "payloads": []}
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("content-length", 0)))
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        state["payloads"].append(json.loads(body.decode() or "{}"))
         payload = json.dumps(RESPONSES[min(state["i"], len(RESPONSES) - 1)]).encode()
         state["i"] += 1
         self.send_response(200)
@@ -101,10 +102,12 @@ for key in ("llm.limit_5h_usd", "llm.limit_daily_usd", "llm.limit_weekly_usd"):
     cfg.set_value(conn, key, 0)
 conn.commit()
 reset_budget()
+cfg.set_value(conn, "llm.max_output_tokens", 0)
 llm4 = LLM(conn, "triage", job_id=2)
 
 r1 = llm4.chat([{"role": "user", "content": "hi"}])
 c1 = conn.execute("SELECT * FROM llm_calls ORDER BY id DESC LIMIT 1").fetchone()
+check("max_tokens omitted when uncapped", "max_tokens" not in state["payloads"][-1])
 check("input excludes cache", c1["tokens_in"] == 1200, c1["tokens_in"])
 check("cache read", c1["tokens_cached"] == 8000, c1["tokens_cached"])
 check("cache write", c1["tokens_cached_write"] == 0, c1["tokens_cached_write"])
@@ -125,6 +128,14 @@ check("cache write classes sum", c3["tokens_cached_write"] == 150, c3["tokens_ca
 check("job tokens count billable classes", conn.execute(
     "SELECT tokens_used FROM jobs WHERE id=2").fetchone()[0]
     == r1.usage.billable + r2.usage.billable + r3.usage.billable)
+
+cfg.set_value(conn, "llm.max_output_tokens", 123)
+llm_cap = LLM(conn, "triage", job_id=2)
+llm_cap.chat([{"role": "user", "content": "hi"}])
+check("positive cap sends max_tokens", state["payloads"][-1].get("max_tokens") == 123,
+      state["payloads"][-1].get("max_tokens"))
+llm_cap.close()
+cfg.set_value(conn, "llm.max_output_tokens", 0)
 
 print("T4 per-job token budget")
 reset_budget()

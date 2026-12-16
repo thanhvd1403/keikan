@@ -83,7 +83,7 @@ KEYS: dict[str, str] = {
     "llm.model": "Default model for recon and triage; a provider/ prefix is stripped on the wire.",
     "llm.providers": "Prefixes removed from model names before they are sent.",
     "llm.timeout_s": "Abort a single completion after this many seconds.",
-    "llm.max_output_tokens": "Output cap for one completion; agent answers are short JSON.",
+    "llm.max_output_tokens": "Output cap for one completion; 0 = no cap (max_tokens is omitted).",
     "llm.pricing": "Per-1M-token prices, used only when the provider reports no cost. '*' is the fallback.",
     "llm.limit_5h_usd": "Rolling 5-hour spend cap. At the cap, all scanning stops. 0 = unlimited.",
     "llm.limit_daily_usd": "Rolling 24-hour spend cap. At the cap, all scanning stops. 0 = unlimited.",

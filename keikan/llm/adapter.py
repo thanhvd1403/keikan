@@ -55,7 +55,7 @@ class LLM:
         self.api_key = self._env_key()
         self.model = self._wire_model(model or self.conf.get("llm.model") or "")
         self.timeout_s = float(self.conf.get("llm.timeout_s") or 120)
-        self.max_output_tokens = int(self.conf.get("llm.max_output_tokens") or 2048)
+        self.max_output_tokens = max(0, int(self.conf.get("llm.max_output_tokens") or 0))
         # One LLM instance is one conversation, so this id is stable for every request
         # the triage session or recon pass makes.
         self.session_id = new_session_id()
@@ -157,9 +157,10 @@ class LLM:
         payload: dict = {
             "model": use_model,
             "messages": messages,
-            "max_tokens": self.max_output_tokens,
             "temperature": 0.2,
         }
+        if self.max_output_tokens > 0:
+            payload["max_tokens"] = self.max_output_tokens
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
