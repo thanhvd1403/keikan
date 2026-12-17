@@ -219,7 +219,7 @@ with no unit file involved. Undo with `tailscale serve --http=80 off`.
    free text appended to the recon system prompt, e.g. *"prioritise lower-star repos
    that look like internal tooling; skip anything already popular"*. Hard limits
    (`recon.max_added`, allowed languages, github.com only) still win.
-4. Either wait for the 4-hourly recon pass, force one now with
+4. Either wait for the hourly recon pass when the queue is empty, or force one now with
    `sudo -u keikan -E /opt/keikan/.venv/bin/python -m keikan recon`, or paste
    `owner/repo` into the add bar on **Queue**. The pump starts the top item within 5 s
    and the worker picks it up (watch `journalctl -u keikan-worker -f`).
@@ -227,8 +227,10 @@ with no unit file involved. Undo with `tailscale serve --http=80 off`.
    **Config → `triage.enabled = false`**: ast-grep and gitleaks still run, no LLM call is
    made, and the queue is allowed to start even without a key.
 6. **Config → Review**: `review.enabled` defaults on and runs the separate source-review
-   pass after every scanner candidate has a verdict. `review.instructions` steers its
-   risk priorities; `agent.max_subagents` (default 2, 0 = off) caps background children.
+   pass after every scanner candidate has a verdict. It receives all stage-1 results
+   (and `work/triage-results.json`), runs offline, and resumes after budget stops until it
+   completes. `review.instructions` steers its risk priorities; `agent.max_subagents`
+   (default 2, 0 = off) caps background children.
    Step and wall-clock limits default to 0 (unlimited); set `agent.max_steps` /
    `agent.max_seconds` only if you want a per-session cap. Context compaction triggers
    at `agent.context_tokens` (default 600000; 0 = off) and keeps the newest
@@ -243,8 +245,8 @@ probe succeeds, the sandbox gets its own cap instead. Either way the worker refu
 start a scan when `MemAvailable` drops below 220 MB.
 
 Disk is the other half of the budget. The base rootfs is ~350 MB; every job copies it into
-`worker.job_dir` and deletes it at the end (a job budget-parked at the triage checkpoint
-keeps it until it resumes, so the scan and copy are not repeated), and `scan.cache_dir` holds checkouts up to
+`worker.job_dir` and deletes it at the end (a job budget-parked at the triage or review
+checkpoint keeps it until it resumes, so scans and copies are not repeated), and `scan.cache_dir` holds checkouts up to
 `scan.cache_cap_mb`. Both are relative to the directory holding `state.db`, i.e.
 `/var/lib/keikan/jobs` and `/var/lib/keikan/cache/repos` on the VM. The copy is refused
 below `sandbox.min_free_mb` (1500 MB), so leave that much headroom on that partition — if

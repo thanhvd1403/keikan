@@ -130,6 +130,13 @@ def pending_candidates(conn: sqlite3.Connection, job_id: int,
         WHERE job_id = ? AND triage_state = 'pending'
         ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1
                                WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+                 CASE WHEN path LIKE 'test/%' OR path LIKE '%/test/%'
+                           OR path LIKE 'tests/%' OR path LIKE '%/tests/%'
+                           OR path LIKE '%/__tests__/%' OR path LIKE '%fixtures%'
+                           OR path LIKE '%testdata%' OR path LIKE '%/snapshot/%'
+                           OR path LIKE '%/snapshots/%' OR path LIKE '%.test.%'
+                           OR path LIKE '%.spec.%' OR path LIKE '%/vendor/%'
+                           OR path LIKE '%/node_modules/%' THEN 1 ELSE 0 END,
                  created_at, id
     """
     if limit and limit > 0:
@@ -335,8 +342,13 @@ def _run_verify_session(conn, job, target, repo, env, batch: list[sqlite3.Row],
             pass
 
 
-def triage(conn: sqlite3.Connection, job, target, repo) -> dict:
-    """Run verification (and the separate review pass). Returns a report for the job."""
+def triage(conn: sqlite3.Connection, job, target, repo, *,
+           keep_env: bool = False) -> dict:
+    """Run verification (and the separate review pass). Returns a report for the job.
+
+    `keep_env=True` leaves sandbox cleanup to the caller (job.py), so a job parked
+    at a triage/review checkpoint keeps its copied rootfs and work directory.
+    """
     enabled = bool(cfg.get(conn, "triage.enabled", True))
     review_on = bool(cfg.get(conn, "review.enabled", True))
     initial_pending = _pending_count(conn, job["id"])
@@ -404,6 +416,15 @@ def triage(conn: sqlite3.Connection, job, target, repo) -> dict:
 
         counts = _verdict_counts(conn, job["id"])
         final_pending = _pending_count(conn, job["id"])
+        total_findings = conn.execute(
+            "SELECT COUNT(*) AS n FROM findings WHERE job_id = ?", (job["id"],)
+        ).fetchone()["n"]
+        if not initial_pending:
+            prior_summary = ("No static-analysis candidates to verify."
+                             if not total_findings else
+                             "Verification was completed in an earlier session.")
+        else:
+            prior_summary = ""
         phase1 = {
             "candidates": initial_pending,
             "pending_before": initial_pending,
@@ -416,14 +437,17 @@ def triage(conn: sqlite3.Connection, job, target, repo) -> dict:
             "tool_calls": totals["tool_calls"],
             "batches": batches,
             "stopped": stopped if initial_pending else "skipped",
-            "summary": "\n\n".join(s for s in summaries if s)[:8000] or (
-                "No static-analysis candidates to verify." if not initial_pending else ""),
+            "summary": "\n\n".join(s for s in summaries if s)[:8000] or prior_summary,
             "error": error,
             "pending_after": final_pending,
         }
         report = dict(phase1)
         fatal = bool(error) or stopped in ("cancelled", "error", "budget", "stalled")
         if review_on and not fatal and final_pending == 0:
+            # From here on a budget park resumes review rather than marking the job
+            # done with an incomplete stage-2 pass.
+            conn.execute("UPDATE jobs SET resume_stage = 'reviewing' WHERE id = ?",
+                         (job["id"],))
             review_model = review.default_model(conn)
             rv = review.run_review(
                 conn, job, target, repo, env,
@@ -454,7 +478,7 @@ def triage(conn: sqlite3.Connection, job, target, repo) -> dict:
         log.warning("triage could not open a sandbox: %s", exc)
         return {"error": f"sandbox: {exc}", "candidates": initial_pending}
     finally:
-        if env is not None:
+        if env is not None and not keep_env:
             sandbox.destroy(conn, env)
 
 

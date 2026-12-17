@@ -44,7 +44,7 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     "llm.api_key_env": ["OPENCODE_GO_API_KEY", "OPENCODE_API_KEY", "KEIKAN_LLM_KEY"],
     "llm.model": "deepseek-v4.1-flash",
     "llm.providers": ["opencode-go", "opencode"],  # stripped from the wire model name
-    "llm.timeout_s": 120,
+    "llm.timeout_s": 300,
     "llm.max_output_tokens": 0,       # 0 = no cap (max_tokens omitted from the request)
 
     # Prices per 1M tokens, only used when the provider does not report a cost.
@@ -72,7 +72,7 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
 
     # --- recon -------------------------------------------------------------
     "recon.enabled": True,
-    "recon.interval_minutes": 240,    # one agent pass every 4h: enough to refill, cheap
+    "recon.interval_minutes": 60,     # one agent pass every hour: enough to refill, cheap
     "recon.sources": ["github_search", "github_advisories", "osv"],
     "recon.min_stars": 50,
     "recon.languages": [],            # empty = every ast-grep language
@@ -88,7 +88,8 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     # --- scanning ----------------------------------------------------------
     "scan.tools": ["ast-grep", "gitleaks"],
     "scan.rules_dir": "",             # empty = the bundled pack in keikan/rules
-    "scan.timeout_s": 900,
+    "scan.timeout_s": 1800,
+    "scan.gitleaks_max_file_mb": 5,   # skip huge generated/data files; 0 = no limit
     "scan.max_repo_mb": 200,
     "scan.cache_dir": "var/cache/repos",
     "scan.cache_cap_mb": 2048,

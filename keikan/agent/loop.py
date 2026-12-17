@@ -96,6 +96,7 @@ class AgentResult:
     finished: bool = False
     tool_calls: int = 0
     compactions: int = 0
+    finish_reason: str = ""
     log: list[str] = field(default_factory=list)
 
 
@@ -226,6 +227,7 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
                 result.error = str(reason)
                 break
 
+        result.finish_reason = getattr(reply, "finish_reason", "") or ""
         if not reply.tool_calls:
             if background is not None and background.active():
                 # The model has nothing else to do until a child reports. Keep the
@@ -248,6 +250,10 @@ def run(llm: ChatLike, tools: Tools, system: str, task: str, *,
                 continue
             result.summary = reply.text.strip()
             result.stopped = "no_finish"
+            log.warning("agent ended without finish (finish_reason=%s, text_chars=%d, "
+                        "steps=%d, tool_calls=%d)",
+                        result.finish_reason or "unknown", len(result.summary),
+                        result.steps, result.tool_calls)
             break
 
         messages.append({

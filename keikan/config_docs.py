@@ -82,7 +82,7 @@ KEYS: dict[str, str] = {
     "llm.api_key_env": "Environment variables checked in order for the key. Keys never go in the database.",
     "llm.model": "Default model for recon and triage; a provider/ prefix is stripped on the wire.",
     "llm.providers": "Prefixes removed from model names before they are sent.",
-    "llm.timeout_s": "Abort a single completion after this many seconds.",
+    "llm.timeout_s": "Abort a single completion after this many seconds (default 300).",
     "llm.max_output_tokens": "Output cap for one completion; 0 = no cap (max_tokens is omitted).",
     "llm.pricing": "Per-1M-token prices, used only when the provider reports no cost. '*' is the fallback.",
     "llm.limit_5h_usd": "Rolling 5-hour spend cap. At the cap, all scanning stops. 0 = unlimited.",
@@ -96,7 +96,7 @@ KEYS: dict[str, str] = {
 
     # recon
     "recon.enabled": "Run the discovery agent on a timer to add new targets.",
-    "recon.interval_minutes": "Minutes between discovery passes; 240 = every 4 hours.",
+    "recon.interval_minutes": "Minutes between discovery passes; 60 = every hour.",
     "recon.sources": "Intended source list: github search, advisories, osv.",
     "recon.min_stars": "Skip repositories below this star count unless the agent has a strong reason.",
     "recon.languages": "Only add these languages; empty accepts every ast-grep language.",
@@ -112,6 +112,7 @@ KEYS: dict[str, str] = {
     "scan.tools": "Deterministic scanners run before triage, in this order.",
     "scan.rules_dir": "Extra ast-grep rules; empty uses the bundled pack in keikan/rules.",
     "scan.timeout_s": "Kill a scanner run after this many seconds.",
+    "scan.gitleaks_max_file_mb": "Skip gitleaks files larger than this many MB (0 = no limit).",
     "scan.max_repo_mb": "Skip repositories bigger than this.",
     "scan.cache_dir": "Where fetched repository tarballs are cached; relative paths sit beside the database.",
     "scan.cache_cap_mb": "Evict old cached tarballs above this total size.",

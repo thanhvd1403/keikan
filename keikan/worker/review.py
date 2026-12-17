@@ -11,6 +11,8 @@ stage 1.
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import logging
 import sqlite3
 import time
@@ -55,6 +57,10 @@ integer or rounding mistakes in financial/consensus code, state-machine bugs.
 between trust zones, fallback paths, unsafe configuration defaults.
 
 Method:
+- Read only the checkout at `repo/` (plus `work/` scratch). Do not use the network, \
+do not download upstream repositories or external code, do not extract text from \
+local audit PDFs, and do not sleep or wait in the shell; spend your time reading \
+repository source and tracing data flow.
 - Inspect the repository layout and entry points first. Use `grep`, `read` and `bash`; \
 follow callers, middleware, parsers and trust boundaries. Cite `path:line`.
 - You may delegate independent areas or questions to background subagents with `task`. \
@@ -92,7 +98,8 @@ tools and a sandboxed shell when available.
 
 Audit the focused area described in your task for real vulnerabilities the scanner \
 missed. Read the actual code, trace untrusted input to dangerous sinks, check \
-sanitisation, authorisation and reachability. Save each new confirmed finding with \
+sanitisation, authorisation and reachability. Work only from `repo/`; do not use the \
+network, download external code, or sleep. Save each new confirmed finding with \
 `save_finding` WITHOUT a fingerprint: pass path, line, title, severity, capability, \
 confidence, reason, detail, evidence and repro, verdict `true` (evidence+repro required) \
 or `uncertain` (evidence required). Do not save false leads. Do not duplicate the \
@@ -107,7 +114,8 @@ scratch), file tools and a sandboxed shell when available.
 
 Answer the specific layout/data-flow/reachability question in your task. Read real \
 code, trace callers and trust boundaries, and return a concise report with `path:line` \
-references in your `finish` summary. Do not save findings, do not delegate, and never \
+references in your `finish` summary. Work only from `repo/`; do not use the network, \
+download external code, or sleep. Do not save findings, do not delegate, and never \
 modify `repo/`.
 """
 
@@ -160,22 +168,57 @@ def _review_task(conn: sqlite3.Connection, job, target, repo, env) -> str:
     if counts:
         lines.append("Verified candidates so far: " + ", ".join(
             f"{r['triage_state']}={r['n']}" for r in counts))
-    prior = conn.execute(
+    results = conn.execute(
         """
-        SELECT rule_id, path, line, triage_state, COUNT(*) AS n
-        FROM findings WHERE job_id = ?
-        GROUP BY rule_id, path, line, triage_state
-        ORDER BY CASE triage_state WHEN 'true' THEN 0 WHEN 'uncertain' THEN 1 ELSE 2 END,
-                 path, line LIMIT 40
+        SELECT f.id, f.tool, f.rule_id, f.severity, f.capability, f.path, f.line,
+               f.snippet, f.message, f.triage_state, f.confidence, f.cwe, f.detail,
+               f.repro, f.evidence,
+               (SELECT v.reason FROM triage_verdicts v WHERE v.finding_id = f.id
+                 ORDER BY v.id DESC LIMIT 1) AS reason
+        FROM findings f WHERE f.job_id = ?
+        ORDER BY CASE f.triage_state
+                   WHEN 'true' THEN 0 WHEN 'uncertain' THEN 1
+                   WHEN 'duplicate' THEN 2 ELSE 3 END,
+                 f.path, f.line, f.id
         """,
         (job["id"],)).fetchall()
-    if prior:
+    results_file = ""
+    try:
+        env.work.mkdir(parents=True, exist_ok=True)
+        target_file = env.work / "triage-results.json"
+        target_file.write_text(
+            json.dumps([dict(r) for r in results], ensure_ascii=False, indent=1),
+            encoding="utf-8")
+        results_file = "work/triage-results.json"
+    except OSError as exc:
+        log.warning("could not write triage-results.json: %s", exc)
+    if results:
         lines.append("")
-        lines.append("Existing findings (already verified; do not re-report these unless "
-                     "your new evidence changes the verdict):")
-        for r in prior:
-            lines.append(f"- [{r['triage_state']}] {r['rule_id']} "
-                         f"{r['path']}:{r['line'] or '?'}")
+        lines.append("Stage-1 verification results (already checked; do not repeat this "
+                     "work — build on the reasons and evidence below and focus on "
+                     "vulnerabilities the scanner candidates missed):")
+        for r in results:
+            reason = " ".join(str(r["reason"] or "").split())
+            if len(reason) > 280:
+                reason = reason[:279] + "…"
+            lines.append(
+                f"- [{r['triage_state']}] {r['tool']}:{r['rule_id']} "
+                f"{r['path']}:{r['line'] or '?'} — {reason or 'no reason recorded'}")
+    if results_file:
+        lines.append(f"Full saved verification reports and evidence for every finding: "
+                     f"`{results_file}` (already included above in brief; read this for "
+                     "details).")
+    saved_agent = conn.execute(
+        "SELECT COUNT(*) AS n FROM findings WHERE job_id = ? AND tool = 'agent'",
+        (job["id"],)).fetchone()["n"]
+    if job["resume_stage"] == "reviewing" or saved_agent:
+        lines += [
+            "",
+            "Resume note: a previous review session was interrupted by a budget window "
+            f"({saved_agent} stage-2 agent finding(s) already saved). Continue covering "
+            "the remaining high-risk attack surface and do not duplicate already-saved "
+            "findings unless you have new evidence that changes a verdict.",
+        ]
     lines += [
         "",
         "No step or wall-clock limit is imposed by default; the global dollar windows "
@@ -260,8 +303,11 @@ def run_review(conn: sqlite3.Connection, job, target, repo, env, *,
               {"job_id": job["id"], "model": getattr(llm, "model", model)},
               job_id=job["id"])
     try:
+        # Review is an offline source-reading pass: no network side quests (upstream
+        # tarballs/provenance diffs), only the checkout and scratch workspace.
+        review_env = dataclasses.replace(env, bash_net=False)
         tools = Tools()
-        ws = Workspace(conn, job["id"], repo, env)
+        ws = Workspace(conn, job["id"], repo, review_env)
         register(ws, tools)
         register_save_finding(tools, conn, job, target, getattr(llm, "model", model), 2,
                               counters, allow_new=True, assigned=None)
@@ -269,7 +315,7 @@ def run_review(conn: sqlite3.Connection, job, target, repo, env, *,
             manager = TaskManager(
                 db_file(conn), job_id=job["id"],
                 llm_factory=lambda c, p: llm_factory(c, p),
-                specs=_review_specs(job, target, repo, env, counters, model),
+                specs=_review_specs(job, target, repo, review_env, counters, model),
                 max_concurrency=max_sub, max_steps=max_steps, max_seconds=max_seconds,
                 stop_factory=stop_factory,
             )
@@ -295,7 +341,7 @@ def run_review(conn: sqlite3.Connection, job, target, repo, env, *,
                         "running. Pass a summary of areas reviewed, findings saved, "
                         "and what remains.",
         )
-        task = _review_task(conn, job, target, repo, env)
+        task = _review_task(conn, job, target, repo, review_env)
         result = agent_loop.run(
             llm, tools, system_prompt(conf), task,
             max_steps=max_steps, max_seconds=max_seconds,

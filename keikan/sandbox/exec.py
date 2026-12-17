@@ -18,7 +18,8 @@ def run_bash(conn: sqlite3.Connection, env: Env, command: str, *,
              timeout_s: float | None = None, net: bool | None = None) -> ProcResult:
     """The agent's bash tool. Audited *before* execution, always."""
     conf = cfg.load(conn)
-    net = bool(conf.get("agent.bash_net", True)) if net is None else net
+    if net is None:
+        net = env.bash_net if env.bash_net is not None else bool(conf.get("agent.bash_net", True))
     timeout_s = float(timeout_s or conf.get("agent.bash_timeout_s") or 120)
     cap_bytes = int(float(conf.get("agent.max_output_kb") or 32) * 1024)
 

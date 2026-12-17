@@ -74,7 +74,7 @@ def fake_scan(_conn, job_id, _repo):
     return [cand]
 
 
-def fake_triage(conn_, job, target, repo):
+def fake_triage(conn_, job, target, repo, *, keep_env=False):
     counts["triage"] += 1
     env = sandbox.create_env(conn_, job["id"], repo)
     if triage_mode["value"] == "park":
@@ -190,7 +190,7 @@ stale_marker = (stale_env.rootfs / "marker").read_text()
 before = dict(counts)
 
 
-def fake_triage_fallback(conn_, job, target, repo):
+def fake_triage_fallback(conn_, job, target, repo, *, keep_env=False):
     counts["triage"] += 1
     env = sandbox.create_env(conn_, job["id"], repo)
     check("fallback created a fresh rootfs copy",

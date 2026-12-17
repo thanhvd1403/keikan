@@ -11,7 +11,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from keikan import config as cfg, db  # noqa: E402
 from keikan.agent import Tools  # noqa: E402
 from keikan.agent.subagents import SubagentSpec, TaskManager  # noqa: E402
-from keikan.llm import BudgetStop, Reply, ToolCall  # noqa: E402
+from keikan.llm import BudgetStop, LLMError, Reply, ToolCall  # noqa: E402
 from keikan.worker import triage  # noqa: E402
 from keikan.worker.finding_tools import register_finish  # noqa: E402
 
@@ -230,5 +230,67 @@ assert states == {"fp-alpha": "true", "fp-beta": "false"}, states
 purposes = {r[0] for r in conn.execute(
     "SELECT DISTINCT purpose FROM llm_calls WHERE job_id = ?", (job_id,))}
 assert "subagent" in purposes and "triage" in purposes, purposes
+
+print("T4 failed helper is retried once automatically")
+flaky = {"calls": 0}
+
+
+class FlakyLLM:
+    configured = True
+    model = "fake"
+
+    def __init__(self, conn_, purpose="subagent"):
+        pass
+
+    def close(self):
+        pass
+
+    def chat(self, messages, tools=None, model=None):
+        flaky["calls"] += 1
+        if flaky["calls"] == 1:
+            raise LLMError("request failed: read timed out")
+        return Reply(text="", tool_calls=[
+            ToolCall(id="f", name="finish", arguments={"summary": "retry succeeded"},
+                     raw_arguments="")], finish_reason="tool_calls")
+
+
+mgr3 = TaskManager(str(db.db_path()), job_id=1,
+                   llm_factory=lambda c, p: FlakyLLM(c, p),
+                   specs={"fake": SPEC}, max_concurrency=1,
+                   max_steps=5, max_seconds=10)
+t = mgr3.spawn("flaky task", "try again", "fake")
+rec = wait_finished(mgr3, t["task_id"])
+assert rec.status == "completed" and "retry succeeded" in rec.summary, rec.brief()
+assert rec.retries == 1 and flaky["calls"] == 2, (rec.brief(), flaky)
+mgr3.close()
+
+print("T5 empty no-finish error records finish_reason and retries once")
+empty = {"calls": 0}
+
+
+class EmptyLLM:
+    configured = True
+    model = "fake"
+
+    def __init__(self, conn_, purpose="subagent"):
+        pass
+
+    def close(self):
+        pass
+
+    def chat(self, messages, tools=None, model=None):
+        empty["calls"] += 1
+        return Reply(text="", tool_calls=[], finish_reason="stop")
+
+
+mgr4 = TaskManager(str(db.db_path()), job_id=1,
+                   llm_factory=lambda c, p: EmptyLLM(c, p),
+                   specs={"fake": SPEC}, max_concurrency=1,
+                   max_steps=5, max_seconds=10)
+t = mgr4.spawn("empty task", "say nothing", "fake")
+rec = wait_finished(mgr4, t["task_id"])
+assert rec.status == "error" and "finish_reason=stop" in rec.error, rec.brief()
+assert rec.retries == 1 and empty["calls"] == 6, (rec.brief(), empty)
+mgr4.close()
 print("\nOK")
 conn.close()

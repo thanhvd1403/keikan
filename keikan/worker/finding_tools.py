@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import pathlib
 import sqlite3
 import threading
 
@@ -73,6 +74,56 @@ def _parse_refs(value) -> list[dict]:
     return [e for e in value if isinstance(e, dict) and str(e.get("path") or "").strip()]
 
 
+def _repo_root(job) -> pathlib.Path | None:
+    """The checkout root when the job has one (direct unit calls may omit it)."""
+    try:
+        raw = job["repo_dir"]
+    except (KeyError, IndexError):
+        raw = None
+    if not raw:
+        return None
+    path = pathlib.Path(str(raw))
+    return path.resolve() if path.is_dir() else None
+
+
+def _line_count(path: pathlib.Path) -> int:
+    try:
+        with path.open("rb") as fh:
+            return sum(1 for _ in fh)
+    except OSError:
+        return -1
+
+
+def _check_ref(root: pathlib.Path, raw_path: str, line, label: str) -> tuple[str, str | None]:
+    """Validate one repo-relative path/line and return (normalised_path, error)."""
+    norm = str(raw_path or "").strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    for prefix in ("/repo/", "repo/", "job/repo/"):
+        if norm.startswith(prefix):
+            norm = norm[len(prefix):]
+    norm = norm.lstrip("/")
+    if not norm or ".." in pathlib.PurePosixPath(norm).parts:
+        return norm, f"{label}: invalid repo path {raw_path!r}"
+    target = (root / norm).resolve()
+    if target != root and root not in target.parents:
+        return norm, f"{label}: {raw_path!r} escapes the repository"
+    if not target.is_file():
+        return norm, f"{label}: {raw_path!r} does not exist in the repository"
+    if line is not None and line != "":
+        try:
+            number = int(line)
+        except (TypeError, ValueError):
+            return norm, f"{label}: line {line!r} is not an integer"
+        if number < 1:
+            return norm, f"{label}: line {number} must be >= 1"
+        count = _line_count(target)
+        if count >= 0 and number > count:
+            return norm, (f"{label}: line {number} is past the end of {raw_path!r} "
+                          f"({count} lines)")
+    return norm, None
+
+
 def pending_rows(conn: sqlite3.Connection, job_id: int,
                  ids: list[int] | None = None) -> list[sqlite3.Row]:
     if ids:
@@ -100,7 +151,17 @@ def register_save_finding(tools, conn: sqlite3.Connection, job, target, model: s
         if verdict not in VERDICTS:
             return json.dumps({"error": f"verdict must be one of {list(VERDICTS)}"})
 
+        root = _repo_root(job)
         evidence = _parse_refs(args.get("evidence"))
+        for i, ref in enumerate(evidence, 1):
+            if root is None:
+                break
+            clean, problem = _check_ref(root, str(ref.get("path") or ""),
+                                        ref.get("line"), f"evidence[{i}]")
+            if problem:
+                return json.dumps({"error": problem + "; cite only real repo files and "
+                                            "line numbers you actually read"})
+            ref["path"] = clean
         steps = _parse_steps(args.get("repro"))
         reason = str(args.get("reason") or "").strip()
         if not reason:
@@ -136,6 +197,13 @@ def register_save_finding(tools, conn: sqlite3.Connection, job, target, model: s
             path = str(args.get("path") or "").strip().lstrip("/")
             if not path:
                 return json.dumps({"error": "path is required for a new finding"})
+            new_line = args.get("line")
+            if root is not None:
+                clean, problem = _check_ref(root, path, new_line, "finding")
+                if problem:
+                    return json.dumps({"error": problem + "; cite a real repo file and "
+                                                "line number"})
+                path = clean
             title = str(args.get("title") or args.get("message") or "").strip() or None
             snippet = str(args.get("snippet") or "").strip() or None
             body = " ".join(str(snippet or title or reason).split())

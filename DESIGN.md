@@ -117,7 +117,7 @@ Rules that keep it safe:
       triage.py             # stage 1: batched verification, finish gate, delegation
       review.py             # stage 2: risk-prioritised source review pass
     recon/
-      agent.py              # the 4-hourly pass: queue snapshot → sources → add_target
+      agent.py              # the hourly pass when the queue is empty: queue snapshot → sources → add_target
       github.py             # unauth search/repo, rate buckets in SQLite
       mcp.py                # minimal Streamable-HTTP MCP client (Exa)
       buckets.py            # persistent token buckets
@@ -624,7 +624,15 @@ Stage 0 is deterministic and free. The LLM work has two separate passes:
 |---|---|---|---|
 | 0 | whole repo | 0 tokens | ast-grep + gitleaks produce candidate sinks |
 | 1 | candidates in batches of `triage.batch_size` + the repo + a shell | budgeted | one verdict per candidate: `true`, `false`, `uncertain`, `duplicate` |
-| 2 | the repo + stage-1 verdicts + a shell | budgeted | risk-prioritised source review for bugs the rules missed |
+| 2 | the repo + all stage-1 verdicts + a shell | budgeted | risk-prioritised source review for bugs the rules missed |
+
+Stage 0 skips generated/vendored trees that are not source under review: ast-grep
+filters node_modules/vendor/dist/build/coverage/minified and snapshot-output paths, and
+gitleaks runs with an allowlist config (same generated/vendor/build/deployments trees) and
+`scan.gitleaks_max_file_mb`. A scanner error/timeout that means the scan did not finish
+raises `ScanIncomplete`: the job is retried and, after `queue.max_attempts`, failed and
+deferred instead of being marked done with partial coverage. Missing optional binaries are
+still a logged skip.
 
 **Verdict vocabulary.** `true` is a confirmed vulnerability: attacker-controlled
 input reaches the sink without an effective sanitizer and the code is reachable from
@@ -645,7 +653,9 @@ for the next pending batch until none remain, so nothing is silently left pendin
 two consecutive sessions make no progress the job fails honestly (`triage incomplete`)
 instead of being marked `done`. `save_finding` rejects an unknown fingerprint, requires
 `reason` for every verdict, `evidence` for `true`/`false`/`uncertain`, and `repro` for
-`true`; stage 1 is not allowed to insert new findings.
+`true`; when the job has a checkout, every evidence path must exist inside it and any
+`line` must be within that file, otherwise `save_finding` returns an error and the model
+must cite real lines. `reason` is required; stage 1 is not allowed to insert new findings.
 
 **Background subagents (OpenCode-inspired).** `keikan/agent/subagents.py` adapts
 OpenCode's `task`/`subagent` tool design (anomalyco/opencode, MIT; attribution in
@@ -659,8 +669,10 @@ subagent types are `verifier` (verify assigned candidates and save verdicts) and
 `explorer` (read-only data-flow investigation). Each child has its own SQLite
 connection and LLM client, shares the job sandbox and counters, cannot spawn further
 children (depth 1), and is capped by `agent.max_subagents` (default 2, 0 disables
-delegation). A budget stop in a child sets a shared fatal reason that cancels the
-parent and siblings at the next step boundary and parks the job.
+delegation). A failed child is retried once automatically (except budget stops and
+cancellations); failures log the exact stop reason including `finish_reason`, and the
+default LLM request timeout is 300s. A budget stop in a child sets a shared fatal reason
+that cancels the parent and siblings at the next step boundary and parks the job.
 
 **Stage 2 — risk-prioritised review.** After every candidate has a verdict, including
 when stage 0 found nothing (`review.enabled`, default true), a fresh session maps the
@@ -670,9 +682,12 @@ cross-file gaps the single-file rules cannot see. It gets the same tools plus
 `save_finding` with new findings allowed, and can delegate `reviewer` and `explorer`
 children. New findings are inserted as `tool='agent'` and must be `true` (evidence and
 repro required) or `uncertain` (evidence required); false leads are dropped rather
-than stored. Existing findings are listed in the task so the reviewer does not
-re-report them. `review.model` picks its model and `review.instructions` appends
-operator steering, like `recon.instructions`.
+than stored. Every stage-1 verdict and reason is included in its task, and the full
+saved reports/evidence JSON is written to `work/triage-results.json`, so review does not
+repeat verification work. Review runs offline (`bash_net` forced off) and is steered to
+read only the checkout, not upstream downloads, audit PDFs, or sleeps. `review.model`
+picks its model and `review.instructions` appends operator steering, like
+`recon.instructions`.
 
 Hard rules (enforced in code, not in the prompt):
 
@@ -703,17 +718,20 @@ Hard rules (enforced in code, not in the prompt):
   job whose verification hits the limit with candidates still pending is parked instead
   of completed. A scan whose candidates can never be judged is wasted CPU, so the
   deterministic stages are not an exception. If phase 1 is already complete and the
-  separate review pass hits a window, the job is recorded `done` with the phase-1
-  verdicts and "source review stopped: …" in its summary rather than re-running review
-  forever. The lock is derived from spend on every tick, so the pipeline resumes by
-  itself when the window frees; a missing API key blocks the same way. A job parked
-  after deterministic scanning records `jobs.resume_stage='triaging'`, keeps its job
-  directory (including the copied rootfs), and on the next claim resumes at triage on
-  the same pinned commit without re-fetching, re-scanning or re-copying the rootfs. If
-  the cached checkout vanished in the meantime, the kept sandbox is removed and the
-  deterministic stages run again.
+  separate review pass hits a window, the job is parked at `resume_stage='reviewing'`
+  and resumes review when the window frees (new review sessions see every previously
+  saved finding and its report). Only a completed review marks the job `done`. The lock
+  is derived from spend on every tick, so the pipeline resumes by itself when the window
+  frees; a missing API key blocks the same way. A job parked after deterministic scanning
+  records `jobs.resume_stage='triaging'` (or `'reviewing'` once phase 1 is complete),
+  keeps its job directory (including the copied rootfs), and on the next claim resumes
+  at that checkpoint on the same pinned commit without re-fetching, re-scanning or
+  re-copying the rootfs. Non-budget review failures retry the job rather than marking it
+  done. If the cached checkout vanished in the meantime, the kept sandbox is removed and
+  the deterministic stages run again.
 - `true` requires evidence and reproduction. `save_finding` rejects it without a
-  `file:line` citation or verification steps, while the model can still fix it. A
+  `file:line` citation or verification steps, while the model can still fix it. Evidence
+  paths must exist inside the checkout and cited lines must be within the file. A
   verdict nobody can reproduce is an opinion, and the report page says so when an older
   row has neither. `false` and `uncertain` require evidence too.
 
@@ -805,7 +823,8 @@ allowing new `tool='agent'` findings as `true` or `uncertain`.
 + `finish`; `reviewer` gets file/shell + `save_finding` (stage 2, new findings allowed)
 + `finish`; `explorer` gets file/shell + `finish` only. Children never get `task`.
 
-**Recon** (every 4 h): `github_search`, `github_repo`, `exa_search`, `add_target`, `finish`.
+**Recon** (hourly when the queue is empty): `github_search`, `github_repo`, `exa_search`,
+`add_target`, `finish`.
 
 Deliberately absent: `sql` (no raw DB access), a generic `http` tool (recon gets
 purpose-built clients with rate buckets), an `add_target` for triage (it reports, it does
@@ -825,7 +844,8 @@ entirely; a positive value restores the per-completion cap.
 
 ### Recon
 
-One agent pass every `recon.interval_minutes` (240). It reads the queue and the recent
+One agent pass every `recon.interval_minutes` (60), scheduled only after the worker
+finds no scan job to run (empty queue). It reads the queue and the recent
 scan results, searches GitHub (unauthenticated by default, rate-bucketed in SQLite) and
 the web (Exa's hosted MCP, no key), and adds at most `recon.max_added` targets with a
 written reason. Targets land in the **agent lane**, ordered by the score the agent
@@ -851,7 +871,7 @@ web process never runs the agent itself: it inserts a `commands` row
 drains that command before claiming its next scan, runs one recon pass, and marks the
 command `done`/`failed` with the result. The pass is forced: it runs even while
 `recon.enabled` is off (the radar switch still governs scheduled passes only) and
-writes a new `recon_runs.started_at`, which is what `recon_due()` reads, so the 4-hour
+writes a new `recon_runs.started_at`, which is what `recon_due()` reads, so the hourly
 countdown restarts from the requested run. The button is disabled while a request is
 pending or the LLM is blocked.
 
@@ -965,7 +985,7 @@ VM.
 | Triage shape | batched verification with a finish gate + background subagents, then a separate risk-prioritised review pass | every candidate gets a saved `true`/`false`/`uncertain` verdict; a job never ends `done` with pending candidates; the main agent chooses when to delegate (OpenCode-style `task`) while the dollar gate bounds cost |
 | LLM provider | OpenCode Go, OpenAI-compatible, `x-opencode-session` per conversation | no SDK, no pydantic, one HTTP file; the session header is required by the service and is host-gated |
 | Sandbox | bwrap user namespace + per-job rootfs copy | no Docker; `apt`/`npm` work because the job owns a throwaway root; deleted on finish (kept only while a budget-parked job resumes at triage) and swept at boot |
-| Recon | agent pass every 4 h, GitHub + Exa MCP, capped additions; `recon now` command in the Queue page | paid-bounty repos first with bounty source/amount/detail stored on the target; the worker drains the button request before the next scan and the run resets the 4 h timer |
+| Recon | agent pass every hour, only when the scan queue is empty; GitHub + Exa MCP, capped additions; `recon now` command in the Queue page | paid-bounty repos first with bounty source/amount/detail stored on the target; if Exa cannot verify bounty status the pass may still add attack-surface repos without bounty fields and records the gap; the worker drains the button request before the next scan and resets the hourly timer |
 | Failure handling | retries with backoff, then `failed` + target → Deferred | the queue only contains things that will run; history stays on the target page |
 | Self-update | request file + root `path` unit; pull as the checkout owner | the web process never holds sudo; the request cannot name a commit — apply re-resolves the branch, refuses a dirty tree, and the unit restarts keikan even when the pull fails |
 | Recon switch | `recon.enabled` is read per agent step | discovery can be muted without touching the scan queue, and a running pass stops at the next step boundary |

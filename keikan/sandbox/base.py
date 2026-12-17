@@ -26,6 +26,7 @@ class Env:
     rootfs: pathlib.Path | None  # var/jobs/<id>/root  (bwrap only)
     repo: pathlib.Path | None    # read-only checkout
     backend: str
+    bash_net: bool | None = None  # per-stage override of agent.bash_net
 
     @property
     def bash(self) -> bool:

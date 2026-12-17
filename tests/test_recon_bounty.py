@@ -20,9 +20,11 @@ prompt = recon.system_prompt(cfg.load(conn))
 for needle in ("PAID bounty", "bounty_source", "bounty_detail", "bounty_max_usd",
                "no bounty"):
     assert needle.lower() in prompt.lower(), needle
+assert "could not verify" in prompt.lower() and "rate-limited" in prompt.lower(), prompt
 task = recon._task(conn, recon._snapshot(conn), cfg.load(conn))
 for needle in ("bounty_source", "bounty_detail", "bounty_max_usd", "no bounty"):
     assert needle.lower() in task.lower(), needle
+assert "rate-limited" in task.lower(), task
 print("  prompt prioritises live paid bounty and tells the agent to fill the fields")
 
 print("T2 add_target with and without bounty")

@@ -1,7 +1,7 @@
 """The recon agent.
 
-Every four hours: look at the queue, look at what the last scans found, search for
-repositories that would be worth scanning, and add a few with a reason attached.
+The recon pass runs on its configured interval (default hourly) only when the scan
+queue is empty, so it never competes with scanning for the single slot.
 
 Two properties matter more than the model's taste:
 
@@ -55,8 +55,12 @@ smart-contract external functions.
 What to avoid: awesome-lists, tutorials, books, dotfiles, mirrors and forks, archived \
 repos, generated SDK stubs, infrastructure that is not code, and anything already in \
 the queue. Do not add five repositories that are variants of the same project. If a \
-repository has no bounty and no specific advisory/exploit write-up naming it, do not \
-add it: prefer fewer high-value paid-bounty repos over padding the queue.
+repository has a confirmed live bounty, add it with the bounty fields. If it has no \
+bounty programme, do not add it unless a specific advisory/exploit write-up names it. \
+If you could not verify the bounty programme because exa_search failed or was \
+rate-limited, you may still add a high-value attack-surface repository without any \
+bounty fields, and must state the verification gap in the reason and summary. Prefer \
+fewer high-value paid-bounty repos over padding the queue.
 
 Bounty fields (this is how the bounty tag is added and the bounty detail is shown on \
 the repo page):
@@ -235,8 +239,9 @@ def _task(conn: sqlite3.Connection, snapshot: dict, conf: dict) -> str:
         "Constraints for this run:",
         f"- add at most {int(conf.get('recon.max_added') or 8)} repositories",
         "- priority: live paid-bounty repositories where this repo is in scope come first; "
-        "add a no-bounty repository only when a specific advisory or exploit write-up "
-        "names it and it handles untrusted input",
+        "add a no-bounty repository when a specific advisory or exploit write-up names it, "
+        "or when exa_search was unavailable/rate-limited so bounty status could not be "
+        "verified (omit bounty fields and record the verification gap)",
         f"- minimum {int(conf.get('recon.min_stars') or 50)} stars unless there is a "
         "specific advisory or exploit write-up naming the project",
         f"- languages: {', '.join(languages) if languages else 'any'}",

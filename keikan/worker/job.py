@@ -29,14 +29,17 @@ def _park(conn: sqlite3.Connection, job_id: int) -> None:
     conn.execute("UPDATE jobs SET stage_started_at = NULL WHERE id = ?", (job_id,))
 
 
+RESUME_STAGES = ("triaging", "reviewing")
+
+
 def _resume_checkout(conn: sqlite3.Connection, job) -> pathlib.Path | None:
-    """Where a job that already finished scanning should resume triage.
+    """Where a job that already finished scanning should resume.
 
     A budget window parks the job without spending an attempt. The deterministic
     fetch + scan and (once triage started) the copied rootfs are kept, so the next
-    claim goes straight back to triage on the same pinned commit.
+    claim resumes at triage or review on the same pinned commit.
     """
-    if job["resume_stage"] != "triaging":
+    if job["resume_stage"] not in RESUME_STAGES:
         return None
     repo_dir = str(job["repo_dir"] or "").strip()
     if not job["commit_sha"] or not repo_dir:
@@ -55,12 +58,13 @@ def _resume_checkout(conn: sqlite3.Connection, job) -> pathlib.Path | None:
 
 
 def _keep_resumable_env(conn: sqlite3.Connection, job_id: int) -> bool:
-    """A queued job at the triage checkpoint keeps its work dir and sandbox rootfs."""
+    """A queued job at a triage/review checkpoint keeps its work dir and rootfs."""
     row = conn.execute(
         "SELECT state, resume_stage, paused_at, work_env FROM jobs WHERE id = ?",
         (job_id,),
     ).fetchone()
-    return bool(row and row["state"] == "queued" and row["resume_stage"] == "triaging"
+    return bool(row and row["state"] == "queued"
+                and row["resume_stage"] in RESUME_STAGES
                 and row["paused_at"] is None and row["work_env"])
 
 
@@ -117,7 +121,8 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
                 "AND tool IN ('ast-grep', 'gitleaks')", (job_id,)).fetchone()
             report["candidates"] = int(row["n"] or 0)
             snapshot_path = resumed_repo
-            log.info("job %s resuming at triage (%s)", job_id, report["commit"])
+            log.info("job %s resuming at %s (%s)", job_id, job["resume_stage"],
+                     report["commit"])
         else:
             stage(conn, job_id, wid, "fetching")
             snapshot = fetch.fetch(conn, target)
@@ -164,7 +169,7 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
             return budget_park(conn, report, job_id, block)
 
         stage(conn, job_id, wid, "triaging")
-        verdict = triage.triage(conn, job, target, snapshot_path)
+        verdict = triage.triage(conn, job, target, snapshot_path, keep_env=True)
         report["triage"] = verdict
 
         # Pause/preemption during a long unlimited agent session: the agent loop stops
@@ -182,6 +187,18 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
             reason = verdict.get("error") or verdict.get("stopped") or "unknown"
             raise RuntimeError(f"triage incomplete: {pending} finding(s) still pending "
                                f"({reason})")
+
+        # A phase-1-complete job whose review was interrupted by a dollar window is
+        # parked at the review checkpoint instead of being marked done half-reviewed.
+        if review and not review.get("skipped"):
+            review_stopped = review.get("stopped") or ""
+            if review_stopped == "budget":
+                stop = spend_stop(review)
+                if stop:
+                    return budget_park(conn, report, job_id, stop)
+            if review_stopped not in ("", "done"):
+                detail = review.get("error") or review_stopped
+                raise RuntimeError(f"review incomplete: {detail}")
 
         stage(conn, job_id, wid, "reporting")
         true_count = _count(conn, job_id, "true")
@@ -222,7 +239,7 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
         return _fail(conn, job_id, target, exc)
     finally:
         if _keep_resumable_env(conn, job_id):
-            log.info("job %s kept sandbox for triage resume", job_id)
+            log.info("job %s kept sandbox for triage/review resume", job_id)
         else:
             sandbox.destroy(conn, None, job_id)
         try:

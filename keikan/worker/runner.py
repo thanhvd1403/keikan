@@ -34,7 +34,7 @@ def recon_due(conn: sqlite3.Connection) -> bool:
     # Discovery is LLM work and obeys both switches: the global pause and the budget.
     if is_globally_paused(conn) or status.llm_block(conn):
         return False
-    interval = int(cfg.get(conn, "recon.interval_minutes", 240) or 240) * 60_000
+    interval = int(cfg.get(conn, "recon.interval_minutes", 60) or 60) * 60_000
     row = conn.execute("SELECT MAX(started_at) AS last FROM recon_runs").fetchone()
     return not row["last"] or row["last"] < time.time() * 1000 - interval
 

@@ -66,6 +66,7 @@ class TaskRecord:
     error: str = ""
     steps: int = 0
     tool_calls: int = 0
+    retries: int = 0
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event)
@@ -75,7 +76,7 @@ class TaskRecord:
         return {
             "task_id": self.id, "type": self.type, "description": self.description,
             "status": self.status, "steps": self.steps, "tool_calls": self.tool_calls,
-            "summary": self.summary, "error": self.error,
+            "retries": self.retries, "summary": self.summary, "error": self.error,
         }
 
 
@@ -171,6 +172,7 @@ class TaskManager:
                 rec.error = ""
                 rec.steps = 0
                 rec.tool_calls = 0
+                rec.retries = 0
                 rec.finished_at = None
                 rec.cancel_event = threading.Event()
             thread = threading.Thread(target=self._run, args=(rec, spec),
@@ -207,65 +209,90 @@ class TaskManager:
         from ..llm import BudgetStop
 
         conn: sqlite3.Connection | None = None
-        llm = None
         try:
             conn = db.connect(self.db_path)
-            llm = self.llm_factory(conn, "subagent")
-            if not bool(getattr(llm, "configured", True)):
-                why = ""
-                if hasattr(llm, "why_unavailable"):
-                    try:
-                        why = str(llm.why_unavailable())
-                    except Exception:  # noqa: BLE001
+            for attempt in (1, 2):
+                llm = None
+                try:
+                    llm = self.llm_factory(conn, "subagent")
+                    if not bool(getattr(llm, "configured", True)):
                         why = ""
-                raise RuntimeError(why or "llm not configured for subagent")
-            tools = spec.build_tools(conn, llm)
-            stop = self._stop_check(conn, rec)
-            result = agent_loop.run(
-                llm, tools, spec.system, rec.prompt,
-                max_steps=self.max_steps, max_seconds=self.max_seconds,
-                finish_tool="finish", should_stop=stop,
-            )
-            rec.steps = result.steps
-            rec.tool_calls = result.tool_calls
-            if result.stopped == "done":
-                rec.status = "completed"
-                rec.summary = result.summary
-            elif result.stopped == "no_finish":
-                rec.status = "completed" if result.summary else "error"
-                rec.summary = result.summary
-                if not result.summary:
-                    rec.error = "subagent ended without finish or a summary"
-            elif result.stopped == "budget":
-                rec.status = "budget"
-                rec.error = result.error or "budget stop"
-                with self._cond:
-                    self.fatal = rec.error
-                    self._cond.notify_all()
-            elif result.stopped == "cancelled":
-                rec.status = "cancelled"
-                rec.error = result.error
-            else:
-                rec.status = result.stopped if result.stopped in (
-                    "error", "max_steps", "timeout") else "error"
-                rec.error = result.error or result.stopped
-        except BudgetStop as exc:
-            rec.status = "budget"
-            rec.error = str(exc)
-            with self._cond:
-                self.fatal = rec.error
-                self._cond.notify_all()
-        except Exception as exc:  # noqa: BLE001 - a child failure is a report, not a crash
-            log.exception("subagent %s failed", rec.id)
+                        if hasattr(llm, "why_unavailable"):
+                            try:
+                                why = str(llm.why_unavailable())
+                            except Exception:  # noqa: BLE001
+                                why = ""
+                        raise RuntimeError(why or "llm not configured for subagent")
+                    tools = spec.build_tools(conn, llm)
+                    stop = self._stop_check(conn, rec)
+                    result = agent_loop.run(
+                        llm, tools, spec.system, rec.prompt,
+                        max_steps=self.max_steps, max_seconds=self.max_seconds,
+                        finish_tool="finish", should_stop=stop,
+                    )
+                    rec.steps = result.steps
+                    rec.tool_calls = result.tool_calls
+                    if result.stopped == "done":
+                        rec.status = "completed"
+                        rec.summary = result.summary
+                    elif result.stopped == "no_finish":
+                        rec.status = "completed" if result.summary else "error"
+                        rec.summary = result.summary
+                        if not result.summary:
+                            rec.error = (
+                                "subagent ended without finish or a summary "
+                                f"(finish_reason={result.finish_reason or 'unknown'}, "
+                                f"steps={result.steps}, tool_calls={result.tool_calls})")
+                    elif result.stopped == "budget":
+                        rec.status = "budget"
+                        rec.error = result.error or "budget stop"
+                        with self._cond:
+                            self.fatal = rec.error
+                            self._cond.notify_all()
+                    elif result.stopped == "cancelled":
+                        rec.status = "cancelled"
+                        rec.error = result.error
+                    else:
+                        rec.status = result.stopped if result.stopped in (
+                            "error", "max_steps", "timeout") else "error"
+                        rec.error = result.error or result.stopped
+                except BudgetStop as exc:
+                    rec.status = "budget"
+                    rec.error = str(exc)
+                    with self._cond:
+                        self.fatal = rec.error
+                        self._cond.notify_all()
+                except Exception as exc:  # noqa: BLE001 - a child failure is a report, not a crash
+                    log.exception("subagent %s failed", rec.id)
+                    rec.status = "error"
+                    rec.error = f"{type(exc).__name__}: {exc}"
+                finally:
+                    try:
+                        if llm is not None:
+                            llm.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if rec.status != "error":
+                    break
+                if (attempt == 1 and not rec.cancel_event.is_set()
+                        and not self.fatal):
+                    rec.retries += 1
+                    log.warning("subagent %s (%s) failed (%s); retrying once",
+                                rec.id, rec.type,
+                                " ".join((rec.error or "").split())[:200])
+                    rec.status = "running"
+                    rec.summary = ""
+                    rec.error = ""
+                    rec.steps = 0
+                    rec.tool_calls = 0
+                    continue
+                break
+        except Exception as exc:  # noqa: BLE001 - outer db failure still reports
+            log.exception("subagent %s failed to start", rec.id)
             rec.status = "error"
             rec.error = f"{type(exc).__name__}: {exc}"
         finally:
             rec.finished_at = time.time()
-            try:
-                if llm is not None:
-                    llm.close()
-            except Exception:  # noqa: BLE001
-                pass
             try:
                 if conn is not None:
                     conn.close()
@@ -275,7 +302,8 @@ class TaskManager:
             with self._cond:
                 self._messages.append(message)
                 self._cond.notify_all()
-            log.info("subagent %s (%s) %s: %s", rec.id, rec.type, rec.status,
+            log.info("subagent %s (%s) %s%s: %s", rec.id, rec.type, rec.status,
+                     f" after {rec.retries} retry" if rec.retries else "",
                      " ".join((rec.summary or rec.error or "").split())[:160])
 
     def _stop_check(self, conn: sqlite3.Connection,

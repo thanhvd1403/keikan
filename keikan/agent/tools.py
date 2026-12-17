@@ -165,6 +165,13 @@ class Workspace:
 
     # ------------------------------------------------------------ bash
     def bash(self, command: str, timeout_s: int | None = None) -> str:
+        # Waiting inside a tool call holds the single slot and hides the turn from
+        # background subagents; the harness already blocks on <subagent> reports.
+        if re.match(r"^\s*(?:command\s+)?sleep(?:\s|$)", command or "") or re.search(
+                r"(?:^|[;&|])\s*sleep\s", command or ""):
+            return ("[exit 126]\nsleep/wait commands are not allowed; finish your turn "
+                    "or continue other work — background subagent reports arrive "
+                    "automatically.")
         result = sandbox.run_bash(self.conn, self.env, command, timeout_s=timeout_s)
         body = result.stdout
         if result.stderr:

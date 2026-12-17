@@ -29,6 +29,44 @@ from ..proc import which
 log = logging.getLogger("keikan.scan")
 
 SEVERITIES = ("critical", "high", "medium", "low", "info", "unknown")
+
+
+class ScanIncomplete(RuntimeError):
+    """A configured scanner did not finish: the job must retry/fail, not pretend done."""
+
+
+# Generated/vendored snapshots and build output are not source under review. Skipping
+# them here keeps ast-grep candidates meaningful without touching shipped code.
+_GENERATED_PATH = re.compile(
+    r"(^|/)(node_modules|vendor|dist|build|coverage|__pycache__|\.git)/"
+    r"|(^|/)snapshot[s]?/.*/output/"
+    r"|(^|/)__snapshots__/"
+    r"|\.min\.(?:js|css)$", re.I)
+
+
+# Extend gitleaks' default ruleset but skip generated/vendored trees that explode
+# scanning time (e.g. Solidity deployment artifacts and dependency bundles).
+GITLEAKS_CONFIG = """title = "keikan"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "skip generated, build and vendored trees"
+paths = [
+  '''(^|/)\\.git/''',
+  '''(^|/)node_modules/''',
+  '''(^|/)vendor/''',
+  '''(^|/)dist/''',
+  '''(^|/)build/''',
+  '''(^|/)coverage/''',
+  '''(^|/)artifacts/''',
+  '''(^|/)deployments/''',
+  '''(^|/)solcInputs/''',
+  '''(^|/)__pycache__/''',
+  '''\\.min\\.(js|css)$''',
+]
+"""
 _RANK = {s: i for i, s in enumerate(SEVERITIES)}
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 BUNDLED_RULES = pathlib.Path(__file__).resolve().parent.parent / "rules"
@@ -95,6 +133,7 @@ def run(conn: sqlite3.Connection, job_id: int, repo: pathlib.Path) -> list[Candi
     timeout_s = float(cfg.get(conn, "scan.timeout_s") or 900)
     limit = int(cfg.get(conn, "scan.max_findings") or 400)
     found: list[Candidate] = []
+    incomplete: list[str] = []
 
     for tool in tools:
         started = time.time()
@@ -125,12 +164,16 @@ def run(conn: sqlite3.Connection, job_id: int, repo: pathlib.Path) -> list[Candi
         )
         if error:
             log.warning("%s: %s", tool, error)
+            if "not installed" not in error:
+                incomplete.append(f"{tool}: {error}")
 
     found.sort(key=lambda c: (_RANK.get(c.severity, 99), c.path, c.line or 0))
     if len(found) > limit:
         log.info("keeping %s of %s candidates (scan.max_findings)", limit, len(found))
         found = found[:limit]
     store(conn, job_id, found)
+    if incomplete:
+        raise ScanIncomplete("scanner did not finish: " + "; ".join(incomplete))
     return found
 
 
@@ -171,7 +214,12 @@ def _astgrep(conn: sqlite3.Connection, repo: pathlib.Path,
         return [], version, argv, f"timed out after {timeout_s:.0f}s"
     if not res.stdout.strip():
         return [], version, argv, (res.summary() if not res.ok else "")
-    return parse_astgrep(res.stdout, repo), version, argv, ""
+    parsed = parse_astgrep(res.stdout, repo)
+    kept = [c for c in parsed if not _GENERATED_PATH.search(c.path)]
+    if len(kept) != len(parsed):
+        log.info("ast-grep: skipped %d generated/vendored candidate(s)",
+                 len(parsed) - len(kept))
+    return kept, version, argv, ""
 
 
 def parse_astgrep(text: str, repo: pathlib.Path) -> list[Candidate]:
@@ -219,24 +267,35 @@ def _gitleaks(conn: sqlite3.Connection, job_id: int, repo: pathlib.Path,
     out_dir = (cache.parent / "scan").resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     report_name = f"gitleaks-{job_id}.json"
+    config_name = f"gitleaks-{job_id}.toml"
     kind, target = sandbox.sandboxed_repo(conn, repo)
     report_arg = f"/out/{report_name}" if kind == "bwrap" else str(out_dir / report_name)
+    config_arg = f"/out/{config_name}" if kind == "bwrap" else str(out_dir / config_name)
+    config_path = out_dir / config_name
+    config_path.write_text(GITLEAKS_CONFIG, encoding="utf-8")
+    max_mb = int(cfg.get(conn, "scan.gitleaks_max_file_mb", 5) or 0)
     argv = [exe, "detect", "--no-git", "--source", target, "--redact",
             "--report-format", "json", "--report-path", report_arg,
-            "--exit-code", "0", "--no-banner"]
+            "--exit-code", "0", "--no-banner", "--config", config_arg]
+    if max_mb > 0:
+        argv += ["--max-target-megabytes", str(max_mb)]
     version = _version([exe, "version"])
-    res = sandbox.run_scanner(conn, argv, repo, timeout_s=timeout_s, net=False,
-                              rw_dirs=[out_dir])
     report = out_dir / report_name
     try:
-        text = report.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        text = ""
+        res = sandbox.run_scanner(conn, argv, repo, timeout_s=timeout_s, net=False,
+                                  rw_dirs=[out_dir])
+        if res.timed_out:
+            return [], version, argv, f"timed out after {timeout_s:.0f}s"
+        try:
+            text = report.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        if not text.strip():
+            return [], version, argv, (res.summary() if not res.ok else "no report produced")
+        return parse_gitleaks(text, repo), version, argv, ""
     finally:
         report.unlink(missing_ok=True)
-    if not text.strip():
-        return [], version, argv, (res.summary() if not res.ok else "no report produced")
-    return parse_gitleaks(text, repo), version, argv, ""
+        config_path.unlink(missing_ok=True)
 
 
 def parse_gitleaks(text: str, repo: pathlib.Path) -> list[Candidate]:

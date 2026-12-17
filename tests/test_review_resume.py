@@ -1,0 +1,203 @@
+"""Review budget stops park the job at the review checkpoint and resume later."""
+import os
+import pathlib
+import re
+import sys
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from keikan import config as cfg, db, sandbox  # noqa: E402
+from keikan.llm import BudgetStop, Reply, ToolCall  # noqa: E402
+from keikan.worker import job as jobmod, runner, scanners, triage  # noqa: E402
+from keikan.worker.fetch import Snapshot  # noqa: E402
+
+os.environ["OPENCODE_API_KEY"] = "sk-test-not-used"
+
+fixture = pathlib.Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "fixture"
+conn = db.connect()
+cfg.set_value(conn, "sandbox.backend", "local")
+cfg.set_value(conn, "sandbox.allow_local", True)
+cfg.set_value(conn, "review.enabled", True)
+cfg.set_value(conn, "llm.base_url", "https://opencode.ai/zen/go/v1")
+for key in ("llm.limit_5h_usd", "llm.limit_daily_usd", "llm.limit_weekly_usd"):
+    cfg.set_value(conn, key, 0)
+
+ok = True
+
+
+def check(label, cond, extra=""):
+    global ok
+    ok = ok and bool(cond)
+    print(("  PASS " if cond else "  FAIL ") + label + (f"  {extra}" if extra else ""))
+
+
+mode = {"value": "budget"}
+captured = {"task": "", "json_file": False, "review_calls": 0}
+
+
+class ReviewStub:
+    configured = True
+    model = "stub-model"
+
+    def __init__(self, conn_, purpose="triage", job_id=None, model=None):
+        self.conn = conn_
+        self.purpose = purpose
+        self.job_id = job_id
+        self.model = model or "stub-model"
+        self.step = 0
+
+    def why_unavailable(self):
+        return ""
+
+    def _remaining(self):
+        return (0, 0)
+
+    def close(self):
+        pass
+
+    def chat(self, messages, tools=None, model=None):
+        if self.purpose == "review":
+            captured["review_calls"] += 1
+            if mode["value"] == "budget":
+                raise BudgetStop("5-hour spend limit reached ($0.50 of $0.50)")
+            if mode["value"] == "no_finish":
+                return Reply(text="", tool_calls=[], finish_reason="stop")
+            captured["task"] = messages[1]["content"]
+            captured["json_file"] = (
+                sandbox.job_dir(self.conn, self.job_id) / "work" /
+                "triage-results.json").is_file()
+            return Reply(text="", tool_calls=[
+                ToolCall(id="rf", name="finish",
+                         arguments={"summary": "reviewed the remaining surface"},
+                         raw_arguments="")], finish_reason="tool_calls")
+        self.step += 1
+        if mode["value"] == "triage_budget":
+            raise BudgetStop("5-hour spend limit reached ($0.50 of $0.50)")
+        if self.step == 1:
+            task = messages[1]["content"]
+            fp = re.search(r"fp=([A-Za-z0-9_-]+)", task).group(1)
+            return Reply(text="", tool_calls=[
+                ToolCall(id="s1", name="save_finding", arguments={
+                    "fingerprint": fp, "verdict": "false", "severity": "low",
+                    "confidence": 0.9,
+                    "reason": "not reachable from production",
+                    "evidence": [{"path": "app/danger.py", "line": 10, "note": "eval"}],
+                }, raw_arguments="")], finish_reason="tool_calls")
+        return Reply(text="", tool_calls=[
+            ToolCall(id="f1", name="finish", arguments={"summary": "phase1 verified"},
+                     raw_arguments="")], finish_reason="tool_calls")
+
+
+triage.LLM = ReviewStub  # type: ignore[assignment]
+counts = {"fetch": 0, "scan": 0}
+jobmod.fetch.fetch = lambda c, t: (  # type: ignore[assignment]
+    counts.__setitem__("fetch", counts["fetch"] + 1) or
+    Snapshot(sha="1" * 40, branch="main", committed_at=1, path=fixture, bytes=1,
+             cached=True))
+
+
+def fake_scan(conn_, job_id, repo):
+    counts["scan"] += 1
+    cand = scanners.Candidate(tool="ast-grep", rule_id="py-eval", path="app/danger.py",
+                              line=10, severity="high", snippet="eval(x)",
+                              message="eval")
+    scanners.store(conn_, job_id, [cand])
+    return [cand]
+
+
+jobmod.scanners.run = fake_scan  # type: ignore[assignment]
+wid = runner.worker_id()
+runner.register(conn, wid)
+
+
+def make_job(slug, commit=""):
+    with db.tx(conn):
+        tid = conn.execute(
+            "INSERT INTO targets (host, owner, repo, url, state, lane, position, language) "
+            "VALUES ('github.com', 'review-resume', ?, ?, 'active', 'agent', 0, 'python') "
+            "RETURNING id",
+            (slug, f"https://github.com/review-resume/{slug}")).fetchone()["id"]
+        jid = conn.execute(
+            "INSERT INTO jobs (target_id, commit_sha, state, lease_owner, lease_expires_at, "
+            "                  token_budget) "
+            "VALUES (?, ?, 'claimed', ?, unixepoch()*1000 + 600000, 0) RETURNING id",
+            (tid, commit, wid)).fetchone()["id"]
+    return tid, jid
+
+
+print("T1 budget stop during review parks at the review checkpoint")
+_tid, job_id = make_job("budget-review")
+result = runner.run_job(conn, wid, job_id)
+row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+job_dir = sandbox.job_dir(conn, job_id)
+check("first run parked", result.get("state") == "parked", result)
+check("job queued", row["state"] == "queued", row["state"])
+check("review checkpoint recorded", row["resume_stage"] == "reviewing",
+      row["resume_stage"])
+check("sandbox kept with triage results file",
+      row["work_env"] == str(job_dir)
+      and (job_dir / "work" / "triage-results.json").is_file(),
+      (row["work_env"], str(job_dir), job_dir.exists()))
+check("phase1 finding remained verified",
+      conn.execute("SELECT triage_state FROM findings WHERE job_id=?",
+                   (job_id,)).fetchone()[0] == "false")
+check("fetch/scan ran once", counts == {"fetch": 1, "scan": 1}, counts)
+
+print("T2 resume continues review with all stage-1 results and completes")
+mode["value"] = "done"
+with db.tx(conn):
+    conn.execute(
+        "UPDATE jobs SET state='claimed', lease_owner=?, paused_at=NULL, "
+        "lease_expires_at=unixepoch()*1000 + 600000 WHERE id=?", (wid, job_id))
+result = runner.run_job(conn, wid, job_id)
+row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+check("resumed review finishes done", result.get("state") == "done", result)
+check("no second fetch or scan", counts == {"fetch": 1, "scan": 1}, counts)
+check("review saw stage-1 results",
+      "Stage-1 verification results" in captured["task"]
+      and "not reachable from production" in captured["task"]
+      and "triage-results.json" in captured["task"], captured["task"][:500])
+check("full triage-results.json existed during review", captured["json_file"])
+check("resume_stage and work_env cleared",
+      row["resume_stage"] is None and row["work_env"] is None, dict(row))
+check("job dir removed after completion", not job_dir.exists())
+check("review findings/summary included",
+      "reviewed the remaining surface" in (row["agent_summary"] or ""),
+      row["agent_summary"])
+
+print("T3 non-budget incomplete review retries the job instead of marking done")
+mode["value"] = "no_finish"
+_tid2, job_id2 = make_job("incomplete-review", commit="c" * 40)
+with db.tx(conn):
+    conn.execute(
+        "UPDATE jobs SET repo_dir=?, resume_stage='reviewing' WHERE id=?",
+        (str(fixture), job_id2))
+result = runner.run_job(conn, wid, job_id2)
+row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id2,)).fetchone()
+check("incomplete review requeued for retry",
+      result.get("state", "").startswith("retry") and row["state"] == "queued",
+      (result, dict(row)))
+check("review checkpoint preserved for retry", row["resume_stage"] == "reviewing",
+      row["resume_stage"])
+check("attempt counted", row["attempts"] == 1, row["attempts"])
+check("error mentions review incomplete",
+      "review incomplete" in (row["last_error"] or ""), row["last_error"])
+
+print("T4 real triage budget park keeps the sandbox for the triage checkpoint")
+mode["value"] = "triage_budget"
+_tid3, job_id3 = make_job("triage-budget")
+result = runner.run_job(conn, wid, job_id3)
+row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id3,)).fetchone()
+job_dir3 = sandbox.job_dir(conn, job_id3)
+check("triage budget park queued at triaging",
+      result.get("state") == "parked" and row["state"] == "queued"
+      and row["resume_stage"] == "triaging", (result, dict(row)))
+check("triage budget park kept work_env and job dir",
+      row["work_env"] == str(job_dir3) and job_dir3.is_dir(),
+      (row["work_env"], str(job_dir3)))
+sandbox.destroy(conn, None, job_id3)
+
+print("\nRESULT:", "all checks passed" if ok else "FAILURES ABOVE")
+conn.close()
+sys.exit(0 if ok else 1)
