@@ -115,7 +115,7 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     "agent.compact_keep_tokens": 15000,  # newest tokens kept verbatim beside the summary
     "agent.max_subagents": 2,            # concurrent background subagents; 0 = no delegation
     "agent.bash_timeout_s": 120,
-    "agent.max_output_kb": 32,
+    "agent.max_output_kb": 50,
     "agent.bash_net": True,              # apt / npm / pip need the network
     "sandbox.backend": "auto",           # auto | bwrap | local
     "sandbox.allow_local": False,        # local is a dev convenience, not a sandbox

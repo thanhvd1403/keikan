@@ -25,7 +25,7 @@ from . import compact as compaction
 
 log = logging.getLogger("keikan.agent")
 
-MAX_TOOL_CHARS = 24_000     # one bad `read` must not eat the context window
+MAX_TOOL_CHARS = 64_000     # backstop above the OpenCode 50 KB tool output cap
 MAX_FINISH_NUDGES = 2       # prose without tool calls gets asked to call `finish`
 
 

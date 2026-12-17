@@ -15,24 +15,28 @@ from .base import Env, SandboxError
 
 
 def run_bash(conn: sqlite3.Connection, env: Env, command: str, *,
-             timeout_s: float | None = None, net: bool | None = None) -> ProcResult:
+             timeout_s: float | None = None, net: bool | None = None,
+             workdir: str | None = None) -> ProcResult:
     """The agent's bash tool. Audited *before* execution, always."""
     conf = cfg.load(conn)
     if net is None:
         net = env.bash_net if env.bash_net is not None else bool(conf.get("agent.bash_net", True))
     timeout_s = float(timeout_s or conf.get("agent.bash_timeout_s") or 120)
-    cap_bytes = int(float(conf.get("agent.max_output_kb") or 32) * 1024)
+    cap_bytes = int(float(conf.get("agent.max_output_kb") or 50) * 1024)
 
     if not env.bash:
         return ProcResult(argv=["bash"], exit_code=126, stdout="",
                           stderr="sandbox unavailable: agent bash is disabled "
                                  "(see /config sandbox.*)")
 
+    rel_cwd = (workdir or "").strip().replace("\\", "/").strip("/")
     if env.backend == "bwrap":
+        chdir = f"/job/{rel_cwd}" if rel_cwd else "/job"
         argv = bwrap.env_argv(env.rootfs, env.repo or "/nonexistent", env.work,
-                              ["/bin/sh", "-lc", command], net=net)
+                              ["/bin/sh", "-lc", command], net=net, chdir=chdir)
     else:
         argv = local.shell_argv(command)
+    host_cwd = (env.root / rel_cwd) if rel_cwd else env.root
 
     mem = int(conf.get("sandbox.mem_mb") or 320)
     cpu = int(conf.get("sandbox.cpu_percent") or 90)
@@ -40,10 +44,10 @@ def run_bash(conn: sqlite3.Connection, env: Env, command: str, *,
 
     row = conn.execute(
         "INSERT INTO shell_audit (argv, cwd, net_policy, job_id) VALUES (?, ?, ?, ?)",
-        (command, str(env.root), "allow" if net else "off", env.job_id),
+        (command, str(host_cwd), "allow" if net else "off", env.job_id),
     )
     audit_id = row.lastrowid
-    result = run(argv, cwd=None if env.backend == "bwrap" else str(env.root),
+    result = run(argv, cwd=None if env.backend == "bwrap" else str(host_cwd),
                  timeout_s=timeout_s, max_output_bytes=cap_bytes)
     conn.execute(
         "UPDATE shell_audit SET exit_code = ?, duration_ms = ?, truncated = ? WHERE id = ?",

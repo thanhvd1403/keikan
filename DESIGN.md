@@ -101,7 +101,7 @@ Rules that keep it safe:
       budget.py             # token cap + dollar windows, checked before every call
     agent/
       loop.py               # tool-calling loop; unlimited limits, background message hook
-      tools.py              # read / grep / write / edit / bash + path contract
+      tools.py              # OpenCode-style read / grep / write / edit / bash + path contract
       subagents.py          # OpenCode-inspired background tasks + task/task_cancel tools
     queue/
       model.py              # vocabulary, eligibility and slot reads
@@ -624,7 +624,7 @@ Stage 0 is deterministic and free. The LLM work has two separate passes:
 |---|---|---|---|
 | 0 | whole repo | 0 tokens | ast-grep + gitleaks produce candidate sinks |
 | 1 | candidates in batches of `triage.batch_size` + the repo + a shell | budgeted | one verdict per candidate: `true`, `false`, `uncertain`, `duplicate` |
-| 2 | the repo + all stage-1 verdicts + a shell | budgeted | risk-prioritised source review for bugs the rules missed |
+| 2 | the repo + path to stage-1 results JSON + a shell | budgeted | risk-prioritised source review for bugs the rules missed |
 
 Stage 0 skips generated/vendored trees that are not source under review: ast-grep
 filters node_modules/vendor/dist/build/coverage/minified and snapshot-output paths, and
@@ -682,9 +682,10 @@ cross-file gaps the single-file rules cannot see. It gets the same tools plus
 `save_finding` with new findings allowed, and can delegate `reviewer` and `explorer`
 children. New findings are inserted as `tool='agent'` and must be `true` (evidence and
 repro required) or `uncertain` (evidence required); false leads are dropped rather
-than stored. Every stage-1 verdict and reason is included in its task, and the full
-saved reports/evidence JSON is written to `work/triage-results.json`, so review does not
-repeat verification work. Review runs offline (`bash_net` forced off) and is steered to
+than stored. The full saved reports/evidence JSON for every finding is written to
+`work/triage-results.json` and the review task receives only its path plus the verdict
+counts; it reads or greps what it needs with the file tools instead of receiving the
+whole triage dump at once. Review runs offline (`bash_net` forced off) and is steered to
 read only the checkout, not upstream downloads, audit PDFs, or sleeps. `review.model`
 picks its model and `review.instructions` appends operator steering, like
 `recon.instructions`.
@@ -830,15 +831,53 @@ Deliberately absent: `sql` (no raw DB access), a generic `http` tool (recon gets
 purpose-built clients with rate buckets), an `add_target` for triage (it reports, it does
 not schedule), and anything that can submit to a bounty platform.
 
-The `task`/subagent structure (background launch, task ids, automatic completion
-messages, resuming by task id) is adapted from OpenCode's `subagent` tool
+**File and shell tools (OpenCode design).** `keikan/agent/tools.py` follows OpenCode's
+`read`, `grep`, `write`, `edit` and `bash` tool design, parameter names, success
+messages, pagination and truncation (anomalyco/opencode, MIT; reference files
+`packages/opencode/src/tool/read.ts`, `grep.ts`, `write.ts`, `edit.ts`, `shell.ts` and
+`truncate.ts` at tag `v1.19.4`; notice in `THIRD_PARTY_NOTICES.md`). The deliberate
+difference is the job-relative path contract above (`repo/...`, `work/...`, bare paths
+repo-relative) instead of absolute host paths, and `repo/` stays read-only.
+
+- **`read`** (`filePath`, optional `offset` 1-indexed, optional `limit` default 2000)
+  reads a file or lists a directory. Files come back as `<path>`, `<type>file</type>`,
+  `<content>` with `<line>: <content>` prefixes; directories come back as
+  `<type>directory</type>` and `<entries>` with trailing `/` on subdirectories. Lines
+  longer than 2000 characters are truncated with OpenCode's suffix, and output is capped
+  at 2000 lines / 50 KB (`50 KB` footer tells the next `offset`); EOF shows the total
+  line count. Files are streamed page by page, so there is no whole-file memory read.
+- **`grep`** (`pattern`, optional `path` default `repo/`, optional `include` like
+  `*.js` or `*.{ts,tsx}`) is a case-sensitive regex search. It returns OpenCode's
+  grouped output: `Found N matches` (with `(more matches available)` when capped),
+  `<path>:` then `  Line N: text`; at 100 matches it stops and prints the
+  `(Results truncated. Consider using a more specific path or pattern.)` notice.
+  Empty results return `No files found`.
+- **`write`** (`filePath`, `content`) overwrites/creates a file under `work/` and
+  returns `Wrote file successfully.`; `repo/` is refused.
+- **`edit`** (`filePath`, `oldString`, `newString`, optional `replaceAll`) performs
+  exact replacements under `work/` with OpenCode's identical-string, empty-oldString,
+  not-found and multiple-match errors, preserves the file's CRLF/LF line endings and
+  returns `Edit applied successfully.`
+- **`bash`** (`command`, optional `timeout` in milliseconds, optional `workdir` relative
+  to the job root; use it instead of `cd`) runs inside the sandbox. Output is capped at
+  2000 lines / 50 KB: when cut, the tail is shown with `...output truncated...` and
+  `Full output saved to: <work file>`. A timeout appends OpenCode's
+  `<shell_metadata>` block naming the timeout in milliseconds. `sleep`/wait commands
+  are still refused so a tool call cannot hide background subagent completions.
+
+`agent.max_output_kb` defaults to 50, matching OpenCode's 50 KB tool output limit. The
+loop keeps a 64 KB character backstop so a single tool result cannot grow unbounded
+(context compaction still bounds the full conversation at `agent.context_tokens`). Tool
+limits for now are OpenCode's; if token cost needs trimming later, these are the knobs
+to lower. The `task`/subagent structure (background launch, task ids, automatic
+completion messages, resuming by task id) is adapted from OpenCode's `subagent` tool
 (anomalyco/opencode, MIT); the notice is in `THIRD_PARTY_NOTICES.md`.
 
-Every tool result is capped at 24 KB. A tool that raises becomes an `error` result so the
-model can recover; a transport failure ends the session without touching job state.
-When a session configured with a finish tool replies in prose without any tool call and
-no background child is active, the loop nudges it to call `finish` (up to twice) instead
-of ending as `no_finish`; only a model that keeps ignoring the contract stops that way.
+A tool that raises becomes an `error` result so the model can recover; a transport
+failure ends the session without touching job state. When a session configured with a
+finish tool replies in prose without any tool call and no background child is active,
+the loop nudges it to call `finish` (up to twice) instead of ending as `no_finish`; only
+a model that keeps ignoring the contract stops that way.
 Setting `llm.max_output_tokens` to 0 (the default) omits `max_tokens` from the request
 entirely; a positive value restores the per-completion cap.
 

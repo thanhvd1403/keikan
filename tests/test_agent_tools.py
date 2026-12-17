@@ -26,8 +26,8 @@ ws = Workspace(conn, 2, repo, env)
 print("layout:", sorted(p.name for p in env.root.iterdir()))
 
 print("\nread:", ws.read("package.json", 1, 3).replace("\n", " | ")[:150])
-print("grep:", ws.grep("createServer", max_hits=3).splitlines()[:2])
-print("grep repo/: ", ws.grep("express", "repo/lib/express.js", 2).splitlines()[:1])
+print("grep:", ws.grep("createServer", limit=3).splitlines()[:2])
+print("grep repo/: ", ws.grep("express", "repo/lib/express.js", limit=2).splitlines()[:1])
 
 print("\nwrite:", ws.write("work/notes.md", "hello\nworld\n"))
 print("edit:", ws.edit("work/notes.md", "world", "there"))
@@ -49,7 +49,7 @@ for label, fn in [
 tools = Tools()
 register(ws, tools)
 print("\ntools:", tools.names())
-print("registry read:", json.loads(json.dumps(tools.call("read", {"path": "work/notes.md"})))[:60])
+print("registry read:", json.loads(json.dumps(tools.call("read", {"filePath": "work/notes.md"})))[:60])
 print("registry unknown:", tools.call("nope", {})[:40])
 
 sandbox.destroy(conn, env)

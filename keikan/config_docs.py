@@ -136,7 +136,7 @@ KEYS: dict[str, str] = {
     "agent.max_seconds": "Wall-clock limit for one agent session; 0 = unlimited.",
     "agent.max_subagents": "Background subagents a main agent may run at once; 0 disables delegation.",
     "agent.bash_timeout_s": "Kill a single bash command after this many seconds.",
-    "agent.max_output_kb": "Trim tool output above this size before it reaches the model.",
+    "agent.max_output_kb": "Trim shell output above this size before it reaches the model (default 50 KB).",
     "agent.bash_net": "Allow network inside bash; apt, npm and pip need it.",
     "sandbox.backend": "Isolation for bash: auto (bwrap when present), bwrap, local, or none.",
     "sandbox.allow_local": "Permit the local backend, which runs code unsandboxed on the host.",

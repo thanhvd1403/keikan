@@ -63,7 +63,8 @@ def scan_argv(repo: str | os.PathLike[str], argv: list[str], *,
 
 
 def env_argv(rootfs: str | os.PathLike[str], repo: str | os.PathLike[str],
-             work: str | os.PathLike[str], argv: list[str], *, net: bool = True) -> list[str]:
+             work: str | os.PathLike[str], argv: list[str], *, net: bool = True,
+             chdir: str = "/job") -> list[str]:
     out = _base(unshare_net=not net)
     # The writable root first, then the two mounts that must survive `--bind /`.
     out += ["--bind", str(rootfs), "/"]
@@ -74,7 +75,7 @@ def env_argv(rootfs: str | os.PathLike[str], repo: str | os.PathLike[str],
         # A copied rootfs often carries a dangling resolv.conf symlink.
         out += ["--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf"]
         out += ["--ro-bind-try", "/etc/hosts", "/etc/hosts"]
-    out += ["--chdir", "/job", "--", *argv]
+    out += ["--chdir", chdir, "--", *argv]
     return out
 
 

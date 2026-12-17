@@ -227,10 +227,10 @@ with no unit file involved. Undo with `tailscale serve --http=80 off`.
    **Config → `triage.enabled = false`**: ast-grep and gitleaks still run, no LLM call is
    made, and the queue is allowed to start even without a key.
 6. **Config → Review**: `review.enabled` defaults on and runs the separate source-review
-   pass after every scanner candidate has a verdict. It receives all stage-1 results
-   (and `work/triage-results.json`), runs offline, and resumes after budget stops until it
-   completes. `review.instructions` steers its risk priorities; `agent.max_subagents`
-   (default 2, 0 = off) caps background children.
+   pass after every scanner candidate has a verdict. It gets the path to
+   `work/triage-results.json` and reads only the entries it needs, runs offline, and
+   resumes after budget stops until it completes. `review.instructions` steers its risk
+   priorities; `agent.max_subagents` (default 2, 0 = off) caps background children.
    Step and wall-clock limits default to 0 (unlimited); set `agent.max_steps` /
    `agent.max_seconds` only if you want a per-session cap. Context compaction triggers
    at `agent.context_tokens` (default 600000; 0 = off) and keeps the newest
@@ -343,7 +343,8 @@ The bundled ast-grep rules under `keikan/rules/` are original to this project an
 same licence. Third-party components keep their own: ast-grep (MIT), Starlette (BSD-3),
 uvicorn (BSD-3), Jinja2 (BSD-3), httpx (BSD-3), SQLite (public domain), Feather (MIT) and
 Lucide (ISC) for the dashboard icons, and **OpenCode** (anomalyco/opencode, MIT) for the
-background subagent/`task` tool design in `keikan/agent/subagents.py` — see
+background subagent/`task` tool design in `keikan/agent/subagents.py` and the
+file/shell tool design in `keikan/agent/tools.py` — see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 `.opencode/skills/` vendors [Agent Skills](https://github.com/addyosmani/agent-skills) by

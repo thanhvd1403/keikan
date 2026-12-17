@@ -73,8 +73,10 @@ delegated area; you will be notified automatically with a `<subagent ...>` messa
 `confidence`, `reason`, `detail`, `repro` and `evidence`. Verdict must be `true` \
 (confirmed vulnerability; evidence and repro required) or `uncertain` (evidence \
 required). Do not save false leads; if something turns out not to be a bug, drop it \
-and mention it in your summary. Do not duplicate an existing finding unless you have \
-new evidence that changes its verdict.
+and mention it in your summary. Full stage-1 verification results for every finding are \
+in `work/triage-results.json`; read or grep only the entries for the areas you review \
+and do not repeat that verification work. Do not duplicate an existing finding unless \
+you have new evidence that changes its verdict.
 - `finish` is rejected while background tasks are running. When the risk areas you \
 chose are covered (or budget/limits force you to stop), call `finish` with a summary \
 of what you reviewed, what you found, and what remains.
@@ -103,7 +105,8 @@ network, download external code, or sleep. Save each new confirmed finding with 
 `save_finding` WITHOUT a fingerprint: pass path, line, title, severity, capability, \
 confidence, reason, detail, evidence and repro, verdict `true` (evidence+repro required) \
 or `uncertain` (evidence required). Do not save false leads. Do not duplicate the \
-existing findings named in your task. Do not delegate; you cannot spawn subagents. \
+existing findings recorded in `work/triage-results.json` (read or grep the entries for \
+your area when needed). Do not delegate; you cannot spawn subagents. \
 Never modify `repo/`. End with `finish` and a concise summary of the area, what you \
 found and what you checked clean.
 """
@@ -192,22 +195,19 @@ def _review_task(conn: sqlite3.Connection, job, target, repo, env) -> str:
         results_file = "work/triage-results.json"
     except OSError as exc:
         log.warning("could not write triage-results.json: %s", exc)
-    if results:
-        lines.append("")
-        lines.append("Stage-1 verification results (already checked; do not repeat this "
-                     "work — build on the reasons and evidence below and focus on "
-                     "vulnerabilities the scanner candidates missed):")
-        for r in results:
-            reason = " ".join(str(r["reason"] or "").split())
-            if len(reason) > 280:
-                reason = reason[:279] + "…"
-            lines.append(
-                f"- [{r['triage_state']}] {r['tool']}:{r['rule_id']} "
-                f"{r['path']}:{r['line'] or '?'} — {reason or 'no reason recorded'}")
     if results_file:
-        lines.append(f"Full saved verification reports and evidence for every finding: "
-                     f"`{results_file}` (already included above in brief; read this for "
-                     "details).")
+        lines.append("")
+        lines.append(
+            "Full stage-1 verification results for every finding (verdict, confidence, "
+            "reason, evidence, repro and detail) are in "
+            f"`{results_file}`. Read or grep that file yourself for the areas you review "
+            "instead of reading everything at once; the read tool supports offset/limit "
+            "and caps each response at 50 KB. Build on those results and focus on "
+            "vulnerabilities the scanner candidates missed.")
+    elif results:
+        lines.append("")
+        lines.append("Full stage-1 results JSON could not be written; rely on the "
+                     "repository and the verdict counts above.")
     saved_agent = conn.execute(
         "SELECT COUNT(*) AS n FROM findings WHERE job_id = ? AND tool = 'agent'",
         (job["id"],)).fetchone()["n"]

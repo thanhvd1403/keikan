@@ -33,7 +33,7 @@ def check(label, cond, extra=""):
 
 
 mode = {"value": "budget"}
-captured = {"task": "", "json_file": False, "review_calls": 0}
+captured = {"task": "", "json_file": False, "json_text": "", "review_calls": 0}
 
 
 class ReviewStub:
@@ -64,9 +64,11 @@ class ReviewStub:
             if mode["value"] == "no_finish":
                 return Reply(text="", tool_calls=[], finish_reason="stop")
             captured["task"] = messages[1]["content"]
-            captured["json_file"] = (
-                sandbox.job_dir(self.conn, self.job_id) / "work" /
-                "triage-results.json").is_file()
+            results_file = (sandbox.job_dir(self.conn, self.job_id) / "work" /
+                            "triage-results.json")
+            captured["json_file"] = results_file.is_file()
+            captured["json_text"] = (results_file.read_text(encoding="utf-8")
+                                     if captured["json_file"] else "")
             return Reply(text="", tool_calls=[
                 ToolCall(id="rf", name="finish",
                          arguments={"summary": "reviewed the remaining surface"},
@@ -154,11 +156,12 @@ result = runner.run_job(conn, wid, job_id)
 row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
 check("resumed review finishes done", result.get("state") == "done", result)
 check("no second fetch or scan", counts == {"fetch": 1, "scan": 1}, counts)
-check("review saw stage-1 results",
-      "Stage-1 verification results" in captured["task"]
-      and "not reachable from production" in captured["task"]
-      and "triage-results.json" in captured["task"], captured["task"][:500])
-check("full triage-results.json existed during review", captured["json_file"])
+check("review gets the triage results path, not the whole triage dump",
+      "work/triage-results.json" in captured["task"]
+      and "not reachable from production" not in captured["task"],
+      captured["task"][:500])
+check("full triage-results.json existed during review with the stored reason",
+      captured["json_file"] and "not reachable from production" in captured["json_text"])
 check("resume_stage and work_env cleared",
       row["resume_stage"] is None and row["work_env"] is None, dict(row))
 check("job dir removed after completion", not job_dir.exists())

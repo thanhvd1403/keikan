@@ -4,7 +4,16 @@ keikan is licensed under AGPL-3.0-only (see [LICENSE](LICENSE)). Third-party
 components keep their own licences. The ones that influence source in this repository
 are listed here; package dependencies keep their own licence files in `.venv`.
 
-## OpenCode — background subagent/task tool and context compaction
+## OpenCode — file/shell tools, background subagent/task tool and context compaction
+
+`keikan/agent/tools.py` follows OpenCode's file and shell tool design: parameter names
+and descriptions for `read`, `grep`, `write`, `edit` and `bash`; read pagination
+(2000-line default, 1-indexed offset, 2000-character line limit with truncation suffix,
+50 KB output cap, line-numbered `<path>/<type>/<content>` output and
+`<type>directory</type>` listings); grep's 100-match grouped output and include glob;
+write/edit success messages and edit's `oldString`/`newString`/`replaceAll` contract;
+and bash's `command`/`timeout` (milliseconds)/`workdir` parameters, 2000-line / 50 KB
+tail truncation with saved full output, and `<shell_metadata>` timeout notice.
 
 `keikan/agent/subagents.py` and the `task`/`task_cancel` tool structure in
 `keikan/worker/triage.py` and `keikan/worker/review.py` are adapted from OpenCode's
@@ -21,7 +30,10 @@ when the summary request itself does not fit.
 - Reference files: `packages/core/src/tool/plugin/subagent.ts` at tag `v2.0.30`
   (and the `task` tool in `packages/opencode/src/tool/task.ts`); compaction from
   `packages/core/src/session/compaction.ts` on `dev` (read 2026-12-16) and
-  `services/site/src/docs/content/compaction.mdx`
+  `services/site/src/docs/content/compaction.mdx`; file/shell tools from
+  `packages/opencode/src/tool/{read,grep,write,edit,shell,truncate}.ts` (and
+  `tool/read.txt`, `grep.txt`, `write.txt`, `edit.txt`, `shell/prompt.ts`) at tag
+  `v1.19.4` (read 2026-12-17)
 - Licence: MIT
 
 ```
