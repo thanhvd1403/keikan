@@ -46,7 +46,7 @@ class LLM:
     """One conversation against an OpenAI-compatible /chat/completions endpoint."""
 
     def __init__(self, conn: sqlite3.Connection, purpose: str, job_id: int | None = None,
-                 model: str | None = None):
+                 model: str | None = None, session_id: str | None = None):
         self.conn = conn
         self.purpose = purpose
         self.job_id = job_id
@@ -57,8 +57,10 @@ class LLM:
         self.timeout_s = float(self.conf.get("llm.timeout_s") or 120)
         self.max_output_tokens = max(0, int(self.conf.get("llm.max_output_tokens") or 0))
         # One LLM instance is one conversation, so this id is stable for every request
-        # the triage session or recon pass makes.
-        self.session_id = new_session_id()
+        # the session makes. Callers resuming a durable session pass its stored id so
+        # provider routing and prompt caching keep the same affinity (OpenCode sends
+        # the session id on every request for this reason).
+        self.session_id = session_id or new_session_id()
         self.send_session = opencode_host(self.base_url)
         self.budget = Budget(conn, conf=self.conf, purpose=purpose, job_id=job_id,
                              model=self.model,

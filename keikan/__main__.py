@@ -174,6 +174,93 @@ def cmd_health(args: argparse.Namespace) -> int:
     return 0 if info.get("ok") else 1
 
 
+def _clip_session_text(value, limit: int = 4000) -> str:
+    text = str(value if value is not None else "")
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n… ({len(text) - limit} more chars; use --json for full)"
+
+
+def cmd_sessions(args: argparse.Namespace) -> int:
+    """List persisted agent sessions or print one session's transcript/log."""
+    from .agent.session import SessionStore
+
+    _prepare(args.db)
+    conn = db.connect(args.db)
+    try:
+        store = SessionStore(conn)
+        if args.session_id:
+            rec = store.get(args.session_id)
+            if rec is None:
+                print(f"session not found: {args.session_id}", file=sys.stderr)
+                return 1
+            entries = store.log(rec.id)
+            children = store.children(rec.id)
+            payload = {
+                "session": {**rec.__dict__, "message_count": len(entries)},
+                "messages": entries,
+                "children": [c.id for c in children],
+            }
+            if args.json:
+                print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+                return 0
+            print(f"session {rec.id}  {rec.purpose}/{rec.agent or '-'}  status={rec.status}"
+                  f"  job={rec.job_id if rec.job_id is not None else '-'}"
+                  f"  resumes={rec.resume_count}")
+            if rec.title:
+                print(f"title {rec.title}")
+            print(f"model {rec.model or '-'}  messages={len(entries)}"
+                  f"  tokens={rec.tokens_in}+{rec.tokens_out}+{rec.tokens_cached}"
+                  f"  cost=${rec.cost_usd:.4f}")
+            if rec.last_error:
+                print(f"error {rec.last_error}")
+            if children:
+                print("children " + ", ".join(c.id for c in children))
+            for entry in entries:
+                seq = entry["seq"]
+                role = entry["role"]
+                data = entry["data"]
+                meta = entry.get("meta") or {}
+                tag = ""
+                if meta.get("compaction"):
+                    tag = " [compaction checkpoint]"
+                elif meta.get("interrupted"):
+                    tag = " [interrupted]"
+                print(f"\n--- #{seq} {role}{tag} ---")
+                content = data.get("content")
+                if content not in (None, ""):
+                    print(_clip_session_text(content))
+                for call in data.get("tool_calls") or []:
+                    fn = call.get("function") or {}
+                    args_text = fn.get("arguments") or ""
+                    print(f"[tool_call {call.get('id')}] {fn.get('name')}"
+                          f"({_clip_session_text(args_text, 1200)})")
+                if role == "tool" and data.get("tool_call_id"):
+                    print(f"[tool_result {data.get('tool_call_id')}]")
+            return 0
+
+        rows = store.list(job_id=args.job, limit=args.limit)
+        if args.json:
+            print(json.dumps(rows, indent=2, ensure_ascii=False, default=str))
+            return 0
+        if not rows:
+            print("no sessions")
+            return 0
+        print(f"{'id':32s} {'status':11s} {'purpose/agent':20s} {'job':>4s} "
+              f"{'msgs':>5s} {'resume':>6s} {'tokens':>10s} {'cost':>8s}  title")
+        for r in rows:
+            kind = f"{r['purpose']}/{r['agent'] or '-'}"[:20]
+            job = str(r["job_id"]) if r["job_id"] is not None else "-"
+            tokens = (int(r["tokens_in"] or 0) + int(r["tokens_out"] or 0)
+                      + int(r["tokens_cached"] or 0))
+            print(f"{r['id']:32s} {r['status']:11s} {kind:20s} {job:>4s} "
+                  f"{int(r['message_count']):5d} {int(r['resume_count']):6d} "
+                  f"{tokens:10d} {float(r['cost_usd'] or 0):8.4f}  {r['title'][:48]}")
+        return 0
+    finally:
+        conn.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="keikan", description=__doc__)
     p.add_argument("--db", default=None, help="path to state.db (default: $KEIKAN_DB or var/keikan.db)")
@@ -218,6 +305,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     health = sub.add_parser("health", help="print database health as key/value pairs")
     health.set_defaults(func=cmd_health)
+
+    sessions = sub.add_parser("sessions", help="list persisted agent sessions or print one transcript")
+    sessions.add_argument("session_id", nargs="?", default=None,
+                          help="session id (ses_...) to print; omit to list sessions")
+    sessions.add_argument("--job", type=int, default=None, help="filter list by job id")
+    sessions.add_argument("--limit", type=int, default=50, help="maximum rows to list")
+    sessions.add_argument("--json", action="store_true", help="machine-readable output")
+    sessions.set_defaults(func=cmd_sessions)
     return p
 
 

@@ -45,6 +45,7 @@ python -m keikan worker --once
 | `keikan recon` | force one recon agent pass |
 | `keikan scan <id>` | scan one target now, bypassing queue order |
 | `keikan doctor` | worker, LLM, scanners, sandbox, disk |
+| `keikan sessions [id]` | list persisted agent sessions or print one transcript/log (`--job`, `--json`) |
 | `keikan seed-demo` | disposable demo data |
 | `python tests/run.py` | the suite: each test gets its own throwaway database |
 
@@ -68,6 +69,14 @@ verdict (`true`, `false`, `uncertain`, `duplicate`) with evidence, and `true` al
 requires reproduction steps. The main agent can run background subagents (`task`),
 which report back automatically. Agent sessions have no default step or wall-clock
 limit; the global dollar windows are the spend brake.
+
+Agent conversations are durable (OpenCode-style `sessions` and `session_messages` in
+`state.db`): every message, tool call/result, subagent child session and compaction
+checkpoint is written as it happens. A budget stop, pause/preemption or worker restart
+parks the job and the next claim resumes the **same session and next model call**
+instead of starting over with a fresh conversation; `keikan sessions <id>` prints the
+saved transcript later. A resumed parent continues unfinished child subagents in place
+and delivers a completed child's report once.
 
 Pause/preemption is checked **at every agent step** and between stages: a long session
 stops at the next step boundary and the job goes back to `queued` with its hold intact

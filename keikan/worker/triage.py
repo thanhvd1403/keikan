@@ -25,6 +25,7 @@ from .. import config as cfg
 from .. import sandbox
 from ..agent import Tools, Workspace, register
 from ..agent import loop as agent_loop
+from ..agent.session import SessionStore
 from ..agent.subagents import SubagentSpec, TaskManager, register_task_tools
 from ..events import log_event
 from ..llm import BudgetStop, LLM, LLMError
@@ -271,6 +272,27 @@ def _run_verify_session(conn, job, target, repo, env, batch: list[sqlite3.Row],
     stop_factory = _stop_factory(job["id"], wid, holder)
     manager: TaskManager | None = None
     try:
+        store = SessionStore(conn)
+        session = store.resumable(job_id=job["id"], purpose="triage",
+                                  agent="triage", parent_id=None)
+        task = _verify_task(target, job, batch, _pending_count(conn, job["id"]),
+                            int(cfg.get(conn, "triage.batch_size", 15) or 0), env)
+        if session is None:
+            session = store.create(
+                purpose="triage", agent="triage",
+                title=(f"triage {target['owner']}/{target['repo']} job {job['id']} "
+                       f"batch {len(batch)}"),
+                job_id=job["id"], model=getattr(llm, "model", model),
+                work_dir=str(getattr(env, "work", "") or ""),
+                system=SYSTEM, task=task,
+                metadata={"job_id": job["id"], "batch": len(batch)},
+            )
+        else:
+            log.info("job %s resuming triage session %s", job["id"], session.id)
+        try:
+            llm.session_id = session.id
+        except Exception:  # noqa: BLE001 - stub LLM
+            pass
         tools = Tools()
         ws = Workspace(conn, job["id"], repo, env)
         register(ws, tools)
@@ -282,7 +304,7 @@ def _run_verify_session(conn, job, target, repo, env, batch: list[sqlite3.Row],
                 llm_factory=lambda c, p: LLM(c, p, job_id=job["id"], model=model),
                 specs=_verify_specs(job, target, repo, env, assigned, counters, model),
                 max_concurrency=max_sub, max_steps=max_steps, max_seconds=max_seconds,
-                stop_factory=stop_factory,
+                stop_factory=stop_factory, parent_session_id=session.id,
             )
             holder["manager"] = manager
             register_task_tools(tools, manager)
@@ -311,14 +333,13 @@ def _run_verify_session(conn, job, target, repo, env, batch: list[sqlite3.Row],
                         "candidates are pending or background tasks are running. "
                         "Pass a one-paragraph summary.",
         )
-        task = _verify_task(target, job, batch, _pending_count(conn, job["id"]),
-                            int(cfg.get(conn, "triage.batch_size", 15) or 0), env)
         result = agent_loop.run(
             llm, tools, SYSTEM, task,
             max_steps=max_steps, max_seconds=max_seconds,
             finish_tool="finish",
             should_stop=stop_factory(conn),
             background=manager,
+            session_store=store, session_id=session.id,
         )
         stopped = result.stopped
         # A child's budget stop halts the parent too (manager.fatal); the parent loop
@@ -332,6 +353,7 @@ def _run_verify_session(conn, job, target, repo, env, batch: list[sqlite3.Row],
             "summary": result.summary,
             "steps": result.steps,
             "tool_calls": result.tool_calls,
+            "session_id": session.id,
         }
     finally:
         if manager is not None:

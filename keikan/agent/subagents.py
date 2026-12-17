@@ -29,6 +29,7 @@ from typing import Callable, Protocol
 
 from . import loop as agent_loop
 from .loop import Tools
+from .session import CHILD_RESUMABLE, SessionStore
 
 log = logging.getLogger("keikan.agent")
 
@@ -61,7 +62,8 @@ class TaskRecord:
     type: str
     description: str
     prompt: str
-    status: str = "running"       # running | completed | cancelled | error | budget | ...
+    session_id: str = ""
+    status: str = "running"       # running | completed | cancelled | error | budget | interrupted | ...
     summary: str = ""
     error: str = ""
     steps: int = 0
@@ -89,7 +91,8 @@ class TaskManager:
                  max_concurrency: int = 2,
                  max_steps: int | None = None,
                  max_seconds: float | None = None,
-                 stop_factory: Callable[[sqlite3.Connection], Callable[[], str | None]] | None = None):
+                 stop_factory: Callable[[sqlite3.Connection], Callable[[], str | None]] | None = None,
+                 parent_session_id: str | None = None):
         self.db_path = db_path
         self.job_id = job_id
         self.llm_factory = llm_factory
@@ -98,6 +101,7 @@ class TaskManager:
         self.max_steps = max_steps
         self.max_seconds = max_seconds
         self.stop_factory = stop_factory
+        self.parent_session_id = parent_session_id
         self._lock = threading.RLock()
         self._cond = threading.Condition(self._lock)
         self._tasks: dict[str, TaskRecord] = {}
@@ -105,6 +109,147 @@ class TaskManager:
         self._messages: list[dict] = []
         self._counter = 0
         self.fatal = ""            # budget stop or lost-slot reason shared across tasks
+        if parent_session_id:
+            self._restore_children()
+
+    # ------------------------------------------------------------ persistence
+    def _connect(self):
+        from .. import db
+
+        return db.connect(self.db_path)
+
+    def _restore_children(self) -> None:
+        """Rebuild child task records from persisted child sessions.
+
+        Resumable children (budget/interrupted/stale running) continue their own
+        persisted session in the background; finished children whose report never
+        reached the parent's persisted history are queued for delivery once.
+        """
+        conn = None
+        try:
+            conn = self._connect()
+            store = SessionStore(conn)
+            delivered = "\n".join(
+                str(entry["data"].get("content") or "")
+                for entry in store.log(self.parent_session_id or "")
+                if entry.get("role") == "user"
+            )
+            for child in store.children(self.parent_session_id or ""):
+                meta = child.metadata or {}
+                task_id = str(meta.get("task_id") or "").strip()
+                if not task_id:
+                    # Child session created by an older/misc path; make a stable id.
+                    task_id = f"task-{child.id}"
+                if task_id.startswith("task-"):
+                    try:
+                        self._counter = max(self._counter, int(task_id.split("-", 1)[1]))
+                    except ValueError:
+                        pass
+                kind = str(meta.get("type") or child.agent or "")
+                rec = TaskRecord(
+                    id=task_id, type=kind,
+                    description=str(meta.get("description") or child.title or ""),
+                    prompt="", session_id=child.id,
+                    summary=str(meta.get("summary") or ""),
+                    error=str(meta.get("error") or ""),
+                    steps=int(meta.get("steps") or 0),
+                    tool_calls=int(meta.get("tool_calls") or 0),
+                    retries=int(meta.get("retries") or 0),
+                    created_at=(child.created_at or 0) / 1000.0,
+                )
+                self._tasks[task_id] = rec
+                self._order.append(task_id)
+                already = f'<subagent task_id="{task_id}"' in delivered
+                if child.status in CHILD_RESUMABLE:
+                    spec = self.specs.get(kind)
+                    if spec is None:
+                        rec.status = "error"
+                        rec.error = f"unknown subagent type {kind!r} for resumed session"
+                        rec.finished_at = time.time()
+                        if not already:
+                            self._messages.append({"role": "user", "content": format_report(rec)})
+                        continue
+                    rec.status = "running"
+                    rec.finished_at = None
+                    thread = threading.Thread(target=self._run, args=(rec, spec),
+                                              name=f"keikan-{rec.id}", daemon=True)
+                    rec.thread = thread
+                    log.info("resuming subagent %s (%s) session %s",
+                             rec.id, kind, child.id)
+                    thread.start()
+                    continue
+                # Terminal child: expose its saved result / error and maybe report it.
+                if child.status == "completed":
+                    rec.status = "completed"
+                elif child.status == "cancelled":
+                    rec.status = "cancelled"
+                else:
+                    rec.status = "error"
+                    if not rec.error:
+                        rec.error = child.last_error or "session ended with an error"
+                rec.finished_at = (meta.get("finished_at") or
+                                   (child.updated_at or 0) / 1000.0 or None)
+                if not already:
+                    self._messages.append({"role": "user", "content": format_report(rec)})
+        except Exception:  # noqa: BLE001 - a broken log must not break a new run
+            log.exception("could not restore child sessions")
+        finally:
+            try:
+                if conn is not None:
+                    conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _create_child_session(self, task_id: str, kind: str, description: str,
+                              prompt: str, spec: SubagentSpec) -> str:
+        conn = self._connect()
+        try:
+            rec = SessionStore(conn).create(
+                purpose="subagent", agent=kind, title=description,
+                job_id=self.job_id, parent_id=self.parent_session_id, model=None,
+                system=spec.system, task=prompt,
+                metadata={"task_id": task_id, "description": description,
+                          "type": kind, "status": "running"},
+            )
+            return rec.id
+        finally:
+            conn.close()
+
+    def _append_child_message(self, session_id: str, content: str, task_id: str = "") -> None:
+        conn = self._connect()
+        try:
+            store = SessionStore(conn)
+            store.append_message(session_id, {"role": "user", "content": content},
+                                 {"source": "task_followup"})
+            store.mark_running(session_id)
+            store.update_metadata(session_id, {"status": "running", "task_id": task_id,
+                                               "finished_at": None})
+        finally:
+            conn.close()
+
+    def _persist_task(self, rec: TaskRecord, status: str | None = None) -> None:
+        if not rec.session_id:
+            return
+        conn = None
+        try:
+            conn = self._connect()
+            store = SessionStore(conn)
+            if status is not None:
+                store.set_status(rec.session_id, status, error=rec.error or None)
+            store.update_metadata(rec.session_id, {
+                "task_id": rec.id, "description": rec.description, "type": rec.type,
+                "status": rec.status, "summary": rec.summary, "error": rec.error,
+                "steps": rec.steps, "tool_calls": rec.tool_calls,
+                "retries": rec.retries, "finished_at": rec.finished_at,
+            })
+        except Exception:  # noqa: BLE001 - persistence errors are logged, not fatal
+            log.exception("could not persist subagent %s state", rec.id)
+        finally:
+            try:
+                if conn is not None:
+                    conn.close()
+            except Exception:  # noqa: BLE001
+                pass
 
     # ------------------------------------------------------------ state
     def running(self) -> list[TaskRecord]:
@@ -158,6 +303,12 @@ class TaskManager:
                 task_id = self._next_id()
                 rec = TaskRecord(id=task_id, type=kind, description=description,
                                  prompt=prompt)
+                try:
+                    rec.session_id = self._create_child_session(
+                        task_id, kind, description, prompt, spec)
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("could not create child session for task %s", task_id)
+                    return {"error": f"could not create subagent session: {exc}"}
                 self._tasks[task_id] = rec
                 self._order.append(task_id)
             else:
@@ -175,6 +326,12 @@ class TaskManager:
                 rec.retries = 0
                 rec.finished_at = None
                 rec.cancel_event = threading.Event()
+                if rec.session_id:
+                    try:
+                        self._append_child_message(rec.session_id, rec.prompt, rec.id)
+                    except Exception as exc:  # noqa: BLE001
+                        log.exception("could not append follow-up to task %s", rec.id)
+                        return {"error": f"could not continue subagent session: {exc}"}
             thread = threading.Thread(target=self._run, args=(rec, spec),
                                       name=f"keikan-{rec.id}", daemon=True)
             rec.thread = thread
@@ -205,12 +362,12 @@ class TaskManager:
 
     # ------------------------------------------------------------ child run
     def _run(self, rec: TaskRecord, spec: SubagentSpec) -> None:
-        from .. import db
         from ..llm import BudgetStop
 
         conn: sqlite3.Connection | None = None
         try:
-            conn = db.connect(self.db_path)
+            conn = self._connect()
+            store = SessionStore(conn)
             for attempt in (1, 2):
                 llm = None
                 try:
@@ -223,12 +380,24 @@ class TaskManager:
                             except Exception:  # noqa: BLE001
                                 why = ""
                         raise RuntimeError(why or "llm not configured for subagent")
+                    try:
+                        llm.session_id = rec.session_id
+                    except Exception:  # noqa: BLE001 - fake LLM
+                        pass
+                    if rec.session_id:
+                        try:
+                            store.update_metadata(rec.session_id, {"status": "running"},
+                                                  model=getattr(llm, "model", None) or None)
+                        except Exception:  # noqa: BLE001
+                            pass
                     tools = spec.build_tools(conn, llm)
                     stop = self._stop_check(conn, rec)
                     result = agent_loop.run(
                         llm, tools, spec.system, rec.prompt,
                         max_steps=self.max_steps, max_seconds=self.max_seconds,
                         finish_tool="finish", should_stop=stop,
+                        session_store=store if rec.session_id else None,
+                        session_id=rec.session_id or None,
                     )
                     rec.steps = result.steps
                     rec.tool_calls = result.tool_calls
@@ -250,8 +419,15 @@ class TaskManager:
                             self.fatal = rec.error
                             self._cond.notify_all()
                     elif result.stopped == "cancelled":
-                        rec.status = "cancelled"
-                        rec.error = result.error
+                        reason = result.error or ""
+                        if self.fatal and reason == self.fatal:
+                            if ("spend limit" in reason or "token budget" in reason):
+                                rec.status = "budget"
+                            else:
+                                rec.status = "interrupted"
+                        else:
+                            rec.status = "cancelled"
+                        rec.error = reason
                     else:
                         rec.status = result.stopped if result.stopped in (
                             "error", "max_steps", "timeout") else "error"
@@ -293,15 +469,21 @@ class TaskManager:
             rec.error = f"{type(exc).__name__}: {exc}"
         finally:
             rec.finished_at = time.time()
+            session_status = {
+                "completed": "completed", "error": "error",
+                "cancelled": "cancelled", "budget": "budget",
+                "interrupted": "interrupted",
+            }.get(rec.status, "error")
+            message = {"role": "user", "content": format_report(rec)}
+            with self._cond:
+                self._messages.append(message)
+                self._cond.notify_all()
+            self._persist_task(rec, session_status)
             try:
                 if conn is not None:
                     conn.close()
             except Exception:  # noqa: BLE001
                 pass
-            message = {"role": "user", "content": format_report(rec)}
-            with self._cond:
-                self._messages.append(message)
-                self._cond.notify_all()
             log.info("subagent %s (%s) %s%s: %s", rec.id, rec.type, rec.status,
                      f" after {rec.retries} retry" if rec.retries else "",
                      " ".join((rec.summary or rec.error or "").split())[:160])
@@ -311,12 +493,12 @@ class TaskManager:
         parent_check = self.stop_factory(conn) if self.stop_factory else None
 
         def check() -> str | None:
-            if rec.cancel_event.is_set():
-                return "cancelled by the parent agent"
             with self._lock:
                 fatal = self.fatal
             if fatal:
                 return fatal
+            if rec.cancel_event.is_set():
+                return "cancelled by the parent agent"
             if parent_check is not None:
                 return parent_check()
             return None

@@ -133,6 +133,10 @@ _tid, job_id = make_job("budget-review")
 result = runner.run_job(conn, wid, job_id)
 row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
 job_dir = sandbox.job_dir(conn, job_id)
+review_rows = conn.execute(
+    "SELECT * FROM sessions WHERE job_id = ? AND purpose = 'review' AND parent_id IS NULL",
+    (job_id,)).fetchall()
+captured["review_session"] = review_rows[0]["id"] if len(review_rows) == 1 else ""
 check("first run parked", result.get("state") == "parked", result)
 check("job queued", row["state"] == "queued", row["state"])
 check("review checkpoint recorded", row["resume_stage"] == "reviewing",
@@ -145,6 +149,12 @@ check("phase1 finding remained verified",
       conn.execute("SELECT triage_state FROM findings WHERE job_id=?",
                    (job_id,)).fetchone()[0] == "false")
 check("fetch/scan ran once", counts == {"fetch": 1, "scan": 1}, counts)
+check("review session persisted on disk before parking",
+      len(review_rows) == 1 and captured["review_session"].startswith("ses_")
+      and review_rows[0]["status"] == "budget"
+      and conn.execute("SELECT COUNT(*) FROM session_messages WHERE session_id = ?",
+                       (captured["review_session"],)).fetchone()[0] == 2,
+      [dict(r) for r in review_rows])
 
 print("T2 resume continues review with all stage-1 results and completes")
 mode["value"] = "done"
@@ -168,6 +178,22 @@ check("job dir removed after completion", not job_dir.exists())
 check("review findings/summary included",
       "reviewed the remaining surface" in (row["agent_summary"] or ""),
       row["agent_summary"])
+review_rows2 = conn.execute(
+    "SELECT * FROM sessions WHERE job_id = ? AND purpose = 'review' AND parent_id IS NULL",
+    (job_id,)).fetchall()
+check("resume reused the same review session (no new session)",
+      len(review_rows2) == 1 and review_rows2[0]["id"] == captured["review_session"]
+      and review_rows2[0]["status"] == "completed"
+      and review_rows2[0]["resume_count"] == 1,
+      [dict(r) for r in review_rows2])
+check("review transcript kept the original task and appended the next turn",
+      conn.execute("SELECT COUNT(*) FROM session_messages WHERE session_id = ?",
+                   (captured["review_session"],)).fetchone()[0] >= 4
+      and conn.execute(
+          "SELECT data FROM session_messages WHERE session_id=? AND seq=2",
+          (captured["review_session"],)).fetchone()[0].find(
+              "work/triage-results.json") >= 0,
+      captured["task"][:100])
 
 print("T3 non-budget incomplete review retries the job instead of marking done")
 mode["value"] = "no_finish"
@@ -199,7 +225,38 @@ check("triage budget park queued at triaging",
 check("triage budget park kept work_env and job dir",
       row["work_env"] == str(job_dir3) and job_dir3.is_dir(),
       (row["work_env"], str(job_dir3)))
-sandbox.destroy(conn, None, job_id3)
+triage_rows = conn.execute(
+    "SELECT * FROM sessions WHERE job_id = ? AND purpose = 'triage' AND parent_id IS NULL",
+    (job_id3,)).fetchall()
+check("triage session persisted on disk before parking",
+      len(triage_rows) == 1 and triage_rows[0]["status"] == "budget"
+      and conn.execute("SELECT COUNT(*) FROM session_messages WHERE session_id = ?",
+                       (triage_rows[0]["id"],)).fetchone()[0] == 2,
+      [dict(r) for r in triage_rows])
+triage_session = triage_rows[0]["id"]
+
+print("T5 triage resume continues the same session and completes")
+mode["value"] = "done"
+with db.tx(conn):
+    conn.execute(
+        "UPDATE jobs SET state='claimed', lease_owner=?, paused_at=NULL, "
+        "lease_expires_at=unixepoch()*1000 + 600000 WHERE id=?", (wid, job_id3))
+result = runner.run_job(conn, wid, job_id3)
+row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id3,)).fetchone()
+check("resumed triage job finishes done", result.get("state") == "done", result)
+check("triage job dir removed after completion", not job_dir3.exists())
+check("triage session resumed in place",
+      conn.execute("SELECT COUNT(*) FROM sessions WHERE job_id = ? AND purpose = 'triage' "
+                   "AND parent_id IS NULL", (job_id3,)).fetchone()[0] == 1
+      and conn.execute("SELECT status FROM sessions WHERE id = ?",
+                       (triage_session,)).fetchone()[0] == "completed"
+      and conn.execute("SELECT resume_count FROM sessions WHERE id = ?",
+                       (triage_session,)).fetchone()[0] == 1,
+      conn.execute("SELECT status, resume_count FROM sessions WHERE id = ?",
+                   (triage_session,)).fetchone()[:])
+check("finding verified after resumed triage",
+      conn.execute("SELECT triage_state FROM findings WHERE job_id = ?",
+                   (job_id3,)).fetchone()[0] == "false")
 
 print("\nRESULT:", "all checks passed" if ok else "FAILURES ABOVE")
 conn.close()

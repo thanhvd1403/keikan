@@ -101,6 +101,7 @@ Rules that keep it safe:
       budget.py             # token cap + dollar windows, checked before every call
     agent/
       loop.py               # tool-calling loop; unlimited limits, background message hook
+      session.py            # durable OpenCode-style session + message store
       tools.py              # OpenCode-style read / grep / write / edit / bash + path contract
       subagents.py          # OpenCode-inspired background tasks + task/task_cancel tools
     queue/
@@ -430,6 +431,47 @@ CREATE VIEW v_token_totals AS
          SUM(cost_usd)   AS cost_usd
   FROM llm_calls GROUP BY 1, 2, 3;
 
+-- ---------------------------------------------------------------- durable agent sessions
+-- One conversation per triage batch, review pass, recon pass or child subagent.
+-- Messages are the exact OpenAI-compatible payloads, append-only; meta marks
+-- finish/usage/compaction/interrupted tools. job_id is not a FK so logs survive
+-- job deletion. Active context uses system messages + rows since the latest
+-- meta.compaction checkpoint; the full history remains for `keikan sessions`.
+CREATE TABLE sessions (
+  id                 TEXT PRIMARY KEY,              -- ses_ + 26 chars
+  job_id             INTEGER,
+  parent_id          TEXT REFERENCES sessions(id) ON DELETE CASCADE,
+  purpose            TEXT NOT NULL,                 -- triage | review | subagent | recon
+  agent              TEXT,
+  title              TEXT NOT NULL DEFAULT '',
+  model              TEXT,
+  work_dir           TEXT,
+  status             TEXT NOT NULL DEFAULT 'running'
+                     CHECK (status IN ('running','completed','budget','interrupted',
+                                       'error','cancelled')),
+  resume_count       INTEGER NOT NULL DEFAULT 0,
+  metadata           TEXT CHECK (metadata IS NULL OR json_valid(metadata)),
+  cost_usd           REAL NOT NULL DEFAULT 0,
+  tokens_in          INTEGER NOT NULL DEFAULT 0,
+  tokens_out         INTEGER NOT NULL DEFAULT 0,
+  tokens_cached      INTEGER NOT NULL DEFAULT 0,
+  tokens_cached_write INTEGER NOT NULL DEFAULT 0,
+  last_error         TEXT,
+  created_at         INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  updated_at         INTEGER NOT NULL DEFAULT (unixepoch()*1000)
+) STRICT;
+
+CREATE TABLE session_messages (
+  id         INTEGER PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  seq        INTEGER NOT NULL,
+  role       TEXT NOT NULL CHECK (role IN ('system','user','assistant','tool')),
+  data       TEXT NOT NULL CHECK (json_valid(data)),
+  meta       TEXT CHECK (meta IS NULL OR json_valid(meta)),
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()*1000),
+  UNIQUE (session_id, seq)
+) STRICT;
+
 -- ---------------------------------------------------------------- control plane
 CREATE TABLE commands (
   id         INTEGER PRIMARY KEY,
@@ -698,6 +740,28 @@ Hard rules (enforced in code, not in the prompt):
   that limit. Every agent step calls `lease.touch()`, renewing the job lease and the
   worker's `last_seen` row, and checks pause/preemption: a job that loses its slot
   stops at the next step boundary and is parked, not marked done.
+- **Durable sessions on disk (OpenCode design).** Every agent conversation is a
+  row in `sessions` with a stable `ses_…` id, purpose/agent/title/model/work directory,
+  status, resume count, token/cost totals and metadata; its transcript is an ordered,
+  append-only `session_messages` log. This follows OpenCode's session/message store
+  (anomalyco/opencode, MIT; attribution in `THIRD_PARTY_NOTICES.md`): each turn is
+  persisted as it happens (system + task, assistant tool calls, tool results, background
+  subagent reports, finish nudges, compaction checkpoints) before the next model call,
+  and the same session id is sent in the provider's `x-opencode-session` header across
+  resumes for routing/cache affinity. A budget stop, pause/preemption or worker restart
+  leaves the session durable; the next claim looks up the unfinished session for that
+  job/stage, settles any tool call that was in flight as `Tool execution interrupted`
+  (OpenCode's `failInterruptedTools`), reloads the exact persisted messages and continues
+  the next model call instead of starting a fresh conversation. Statuses distinguish
+  `running`, `completed`, `budget`, `interrupted`, `error` and `cancelled`; only
+  resumable ones are picked up. Compaction appends a checkpoint row marked
+  `meta.compaction`; the full log stays on disk, while active context is rebuilt from the
+  latest checkpoint plus later rows (OpenCode's `filterCompacted` behaviour). Subagents
+  are child sessions (`parent_id`) with their own persisted transcripts; a resumed parent
+  restores unfinished children and continues them in place, delivering a finished child's
+  report once. Recon passes are stored as sessions too. `python -m keikan sessions`
+  lists sessions and prints one transcript (`--job`, `--json` filters/format) so a run
+  can be audited later even after the job directory is removed.
 - **Context window and compaction.** `agent.context_tokens` (default 600000; 0
   disables) bounds each model request. Before a call whose estimated prompt exceeds
   it, `keikan/agent/compact.py` replaces older history with a structured checkpoint
@@ -720,8 +784,9 @@ Hard rules (enforced in code, not in the prompt):
   of completed. A scan whose candidates can never be judged is wasted CPU, so the
   deterministic stages are not an exception. If phase 1 is already complete and the
   separate review pass hits a window, the job is parked at `resume_stage='reviewing'`
-  and resumes review when the window frees (new review sessions see every previously
-  saved finding and its report). Only a completed review marks the job `done`. The lock
+  and resumes the **same persisted review session** when the window frees (its messages
+  are already on disk; no new session is opened and no task is rebuilt). Only a completed
+  review marks the job `done`. The lock
   is derived from spend on every tick, so the pipeline resumes by itself when the window
   frees; a missing API key blocks the same way. A job parked after deterministic scanning
   records `jobs.resume_stage='triaging'` (or `'reviewing'` once phase 1 is complete),
@@ -764,9 +829,9 @@ request to an `opencode.ai` host:
 
 `x-opencode-session-id` mirrors the same value (some gateways read that spelling). The
 header is **only** sent to `opencode.ai` and subdomains: other gateways can reject
-unknown headers or trip a CORS preflight. One `LLM` instance is one conversation, so a
-triage/review session, each subagent, or a recon pass keeps a stable id for all of its
-steps.
+unknown headers or trip a CORS preflight. The id comes from the durable `sessions` row,
+so a triage/review session, each child subagent or a recon pass keeps the same id for
+all of its steps **and across budget-park resumes/restarts**.
 
 The key comes from the environment, never the database: `OPENCODE_GO_API_KEY`, then
 `OPENCODE_API_KEY`, then `KEIKAN_LLM_KEY`. The wire model name drops the provider prefix
@@ -1022,7 +1087,8 @@ VM.
 | Scheduler ownership | `pump()` in the web process; the worker adopts the claim | one scheduler, one executor; the worker calls the same pump when the web is down, so the queue never stalls on a dead dashboard |
 | Pause semantics | checked at every agent step via `lease.touch` and between stages; the job returns to `queued` with its hold | long unlimited sessions release the slot at the next step boundary, not after the whole repository; the cached checkout makes restart cheap |
 | Triage shape | batched verification with a finish gate + background subagents, then a separate risk-prioritised review pass | every candidate gets a saved `true`/`false`/`uncertain` verdict; a job never ends `done` with pending candidates; the main agent chooses when to delegate (OpenCode-style `task`) while the dollar gate bounds cost |
-| LLM provider | OpenCode Go, OpenAI-compatible, `x-opencode-session` per conversation | no SDK, no pydantic, one HTTP file; the session header is required by the service and is host-gated |
+| LLM provider | OpenCode Go, OpenAI-compatible, `x-opencode-session` per durable session | no SDK, no pydantic, one HTTP file; the session header is required by the service and is host-gated; the same stored session id is reused after a resume |
+| Sessions | durable `sessions` + `session_messages` rows in `state.db`, child sessions for subagents | budget stop/pause/restart resumes the same conversation at the next model call; interrupted tool calls settle before continuing; full logs stay inspectable with `keikan sessions` |
 | Sandbox | bwrap user namespace + per-job rootfs copy | no Docker; `apt`/`npm` work because the job owns a throwaway root; deleted on finish (kept only while a budget-parked job resumes at triage) and swept at boot |
 | Recon | agent pass every hour, only when the scan queue is empty; GitHub + Exa MCP, capped additions; `recon now` command in the Queue page | paid-bounty repos first with bounty source/amount/detail stored on the target; if Exa cannot verify bounty status the pass may still add attack-surface repos without bounty fields and records the gap; the worker drains the button request before the next scan and resets the hourly timer |
 | Failure handling | retries with backoff, then `failed` + target → Deferred | the queue only contains things that will run; history stays on the target page |

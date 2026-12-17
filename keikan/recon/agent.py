@@ -26,6 +26,7 @@ from .. import config as cfg
 from .. import db, notify
 from ..agent import Tools
 from ..agent import loop as agent_loop
+from ..agent.session import SessionStore
 from ..events import log_event
 from ..llm import BudgetStop, LLM, LLMError
 from ..overview import overview
@@ -128,8 +129,15 @@ def run(conn: sqlite3.Connection, worker: str | None = None, *,
         _register(conn, tools, llm, state, conf)
         snapshot = _snapshot(conn)
         task = _task(conn, snapshot, conf)
+        system = system_prompt(conf)
+        store = SessionStore(conn)
+        session = store.create(
+            purpose="recon", agent="recon", title=f"recon run {run_id}",
+            model=getattr(llm, "model", model), system=system, task=task,
+            metadata={"recon_run_id": run_id, "force": bool(force)},
+        )
         result = agent_loop.run(
-            llm, tools, system_prompt(conf), task,
+            llm, tools, system, task,
             max_steps=int(conf.get("recon.max_steps") or 14),
             max_seconds=int(conf.get("agent.max_seconds") or 0),
             finish_tool="finish",
@@ -139,6 +147,7 @@ def run(conn: sqlite3.Connection, worker: str | None = None, *,
             should_stop=None if force else (
                 lambda: (None if bool(cfg.get(conn, "recon.enabled", True))
                          else "recon stopped by the operator")),
+            session_store=store, session_id=session.id,
         )
         _finish(conn, run_id, started, state, summary=result.summary,
                 error=result.error if result.stopped in ("error", "cancelled") else "")

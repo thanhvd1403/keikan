@@ -20,6 +20,7 @@ import time
 from .. import config as cfg
 from ..agent import Tools, Workspace, register
 from ..agent import loop as agent_loop
+from ..agent.session import SessionStore
 from ..agent.subagents import SubagentSpec, TaskManager, register_task_tools
 from ..events import log_event
 from .finding_tools import (
@@ -299,6 +300,7 @@ def run_review(conn: sqlite3.Connection, job, target, repo, env, *,
     holder: dict = {"manager": None}
     stop_factory = _stop_factory(job["id"], wid, holder)
     manager: TaskManager | None = None
+    session = None
     log_event(conn, "review.start", "agent",
               {"job_id": job["id"], "model": getattr(llm, "model", model)},
               job_id=job["id"])
@@ -306,6 +308,31 @@ def run_review(conn: sqlite3.Connection, job, target, repo, env, *,
         # Review is an offline source-reading pass: no network side quests (upstream
         # tarballs/provenance diffs), only the checkout and scratch workspace.
         review_env = dataclasses.replace(env, bash_net=False)
+        store = SessionStore(conn)
+        session = store.resumable(job_id=job["id"], purpose="review",
+                                  agent="review", parent_id=None)
+        system = system_prompt(conf)
+        if session is None:
+            task = _review_task(conn, job, target, repo, review_env)
+            session = store.create(
+                purpose="review", agent="review",
+                title=f"review {target['owner']}/{target['repo']} job {job['id']}",
+                job_id=job["id"], model=getattr(llm, "model", model),
+                work_dir=str(getattr(review_env, "work", "") or ""),
+                system=system, task=task, metadata={"job_id": job["id"]},
+            )
+            resumed = False
+        else:
+            # Rebuild the file the session was told to read, then continue the exact
+            # persisted conversation; do not restart review from a fresh task. The
+            # loop ignores this task text when the session already has messages.
+            task = _review_task(conn, job, target, repo, review_env)
+            resumed = True
+            log.info("job %s resuming review session %s", job["id"], session.id)
+        try:
+            llm.session_id = session.id
+        except Exception:  # noqa: BLE001 - stub LLM
+            pass
         tools = Tools()
         ws = Workspace(conn, job["id"], repo, review_env)
         register(ws, tools)
@@ -317,7 +344,7 @@ def run_review(conn: sqlite3.Connection, job, target, repo, env, *,
                 llm_factory=lambda c, p: llm_factory(c, p),
                 specs=_review_specs(job, target, repo, review_env, counters, model),
                 max_concurrency=max_sub, max_steps=max_steps, max_seconds=max_seconds,
-                stop_factory=stop_factory,
+                stop_factory=stop_factory, parent_session_id=session.id,
             )
             holder["manager"] = manager
             register_task_tools(tools, manager)
@@ -341,13 +368,13 @@ def run_review(conn: sqlite3.Connection, job, target, repo, env, *,
                         "running. Pass a summary of areas reviewed, findings saved, "
                         "and what remains.",
         )
-        task = _review_task(conn, job, target, repo, review_env)
         result = agent_loop.run(
-            llm, tools, system_prompt(conf), task,
+            llm, tools, system, task,
             max_steps=max_steps, max_seconds=max_seconds,
             finish_tool="finish",
             should_stop=stop_factory(conn),
             background=manager,
+            session_store=store, session_id=session.id,
         )
         stopped = result.stopped
         if stopped == "cancelled" and ("spend limit" in result.error
@@ -363,15 +390,22 @@ def run_review(conn: sqlite3.Connection, job, target, repo, env, *,
             "stopped": stopped,
             "summary": result.summary,
             "error": result.error,
+            "session_id": session.id,
         }
         log_event(conn, "review.done", "agent", {
             "job_id": job["id"], "new": report["new"], "true": report["true"],
             "uncertain": report["uncertain"], "stopped": report["stopped"],
             "seconds": int(time.time() - started),
+            "session_id": session.id, "resumed": resumed,
         }, job_id=job["id"])
         return report
     except Exception as exc:  # noqa: BLE001 - review failure must not lose verified results
         log.warning("source review failed: %s", exc)
+        if session is not None:
+            try:
+                SessionStore(conn).set_status(session.id, "error", error=str(exc))
+            except Exception:  # noqa: BLE001
+                pass
         return {"error": str(exc), "saved": counters.saved, "new": counters.created,
                 "stopped": "error"}
     finally:

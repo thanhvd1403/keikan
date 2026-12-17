@@ -4,7 +4,17 @@ keikan is licensed under AGPL-3.0-only (see [LICENSE](LICENSE)). Third-party
 components keep their own licences. The ones that influence source in this repository
 are listed here; package dependencies keep their own licence files in `.venv`.
 
-## OpenCode — file/shell tools, background subagent/task tool and context compaction
+## OpenCode — durable sessions, file/shell tools, background subagent/task tool and context compaction
+
+`keikan/agent/session.py` and the durable transcript/resume path in
+`keikan/agent/loop.py`, `keikan/agent/subagents.py`, `keikan/worker/triage.py`,
+`keikan/worker/review.py`, `keikan/recon/agent.py` follow OpenCode's session store and
+runner design: a session row plus ordered message history persisted in SQLite, stable
+session IDs (also sent as the provider session header), child sessions for subagents,
+durable tool-call/result recording with interrupted tool calls settled before the next
+provider turn, rebuilding active context from the latest compaction checkpoint, and
+reloading persisted history so an interrupted conversation continues the same session
+instead of starting over.
 
 `keikan/agent/tools.py` follows OpenCode's file and shell tool design: parameter names
 and descriptions for `read`, `grep`, `write`, `edit` and `bash`; read pagination
@@ -33,7 +43,10 @@ when the summary request itself does not fit.
   `services/site/src/docs/content/compaction.mdx`; file/shell tools from
   `packages/opencode/src/tool/{read,grep,write,edit,shell,truncate}.ts` (and
   `tool/read.txt`, `grep.txt`, `write.txt`, `edit.txt`, `shell/prompt.ts`) at tag
-  `v1.19.4` (read 2026-12-17)
+  `v1.19.4`; sessions/messages from `packages/core/src/session/{sql,store,history}.ts`
+  and `packages/core/src/session/runner/{llm,to-llm-message}.ts`, plus
+  `packages/opencode/src/session/{session,session.ts,message-v2.ts}` at tag `v1.19.4`
+  (read 2026-12-17)
 - Licence: MIT
 
 ```
