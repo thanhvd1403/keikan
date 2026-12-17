@@ -706,7 +706,12 @@ Hard rules (enforced in code, not in the prompt):
   separate review pass hits a window, the job is recorded `done` with the phase-1
   verdicts and "source review stopped: …" in its summary rather than re-running review
   forever. The lock is derived from spend on every tick, so the pipeline resumes by
-  itself when the window frees; a missing API key blocks the same way.
+  itself when the window frees; a missing API key blocks the same way. A job parked
+  after deterministic scanning records `jobs.resume_stage='triaging'`, keeps its job
+  directory (including the copied rootfs), and on the next claim resumes at triage on
+  the same pinned commit without re-fetching, re-scanning or re-copying the rootfs. If
+  the cached checkout vanished in the meantime, the kept sandbox is removed and the
+  deterministic stages run again.
 - `true` requires evidence and reproduction. `save_finding` rejects it without a
   `file:line` citation or verification steps, while the model can still fix it. A
   verdict nobody can reproduce is an opinion, and the report page says so when an older
@@ -897,7 +902,7 @@ bwrap --unshare-all --share-net --uid 0 --gid 0
 |---|---|
 | no host writes | only `<job>/{root,work}` are writable; `/opt/keikan`, `/var/lib/keikan` and `$HOME` are not bound |
 | root without privilege | uid 0 is mapped to the invoking user inside a user namespace; the host still owns every file |
-| one environment per job | `cp -a --reflink=auto` from the prepared base rootfs; deleted when the job ends, and swept at boot |
+| one environment per job | `cp -a --reflink=auto` from the prepared base rootfs; kept while a budget-parked job is queued at the triage checkpoint, deleted when the job ends or is paused, and swept at boot |
 | memory | `systemd-run --scope -p MemoryMax=…` when a probe finds a working one; otherwise the service unit's `MemoryMax` covers the whole worker subtree |
 | time and output | wall-clock timeout, 32 KB captured, `RLIMIT` via the scope's `TasksMax`; every call is written to `shell_audit` **before** it runs |
 | disk | refuse to copy a rootfs below `sandbox.min_free_mb`; the copy is `~350 MB`, transient |
@@ -959,7 +964,7 @@ VM.
 | Pause semantics | checked at every agent step via `lease.touch` and between stages; the job returns to `queued` with its hold | long unlimited sessions release the slot at the next step boundary, not after the whole repository; the cached checkout makes restart cheap |
 | Triage shape | batched verification with a finish gate + background subagents, then a separate risk-prioritised review pass | every candidate gets a saved `true`/`false`/`uncertain` verdict; a job never ends `done` with pending candidates; the main agent chooses when to delegate (OpenCode-style `task`) while the dollar gate bounds cost |
 | LLM provider | OpenCode Go, OpenAI-compatible, `x-opencode-session` per conversation | no SDK, no pydantic, one HTTP file; the session header is required by the service and is host-gated |
-| Sandbox | bwrap user namespace + per-job rootfs copy | no Docker; `apt`/`npm` work because the job owns a throwaway root; deleted on finish and swept at boot |
+| Sandbox | bwrap user namespace + per-job rootfs copy | no Docker; `apt`/`npm` work because the job owns a throwaway root; deleted on finish (kept only while a budget-parked job resumes at triage) and swept at boot |
 | Recon | agent pass every 4 h, GitHub + Exa MCP, capped additions; `recon now` command in the Queue page | paid-bounty repos first with bounty source/amount/detail stored on the target; the worker drains the button request before the next scan and the run resets the 4 h timer |
 | Failure handling | retries with backoff, then `failed` + target → Deferred | the queue only contains things that will run; history stays on the target page |
 | Self-update | request file + root `path` unit; pull as the checkout owner | the web process never holds sudo; the request cannot name a commit — apply re-resolves the branch, refuses a dirty tree, and the unit restarts keikan even when the pull fails |

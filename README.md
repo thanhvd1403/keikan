@@ -243,7 +243,8 @@ probe succeeds, the sandbox gets its own cap instead. Either way the worker refu
 start a scan when `MemAvailable` drops below 220 MB.
 
 Disk is the other half of the budget. The base rootfs is ~350 MB; every job copies it into
-`worker.job_dir` and deletes it at the end, and `scan.cache_dir` holds checkouts up to
+`worker.job_dir` and deletes it at the end (a job budget-parked at the triage checkpoint
+keeps it until it resumes, so the scan and copy are not repeated), and `scan.cache_dir` holds checkouts up to
 `scan.cache_cap_mb`. Both are relative to the directory holding `state.db`, i.e.
 `/var/lib/keikan/jobs` and `/var/lib/keikan/cache/repos` on the VM. The copy is refused
 below `sandbox.min_free_mb` (1500 MB), so leave that much headroom on that partition — if

@@ -8,6 +8,7 @@ cached, so picking it up again costs seconds instead of a re-download.
 from __future__ import annotations
 
 import logging
+import pathlib
 import sqlite3
 import time
 
@@ -28,11 +29,48 @@ def _park(conn: sqlite3.Connection, job_id: int) -> None:
     conn.execute("UPDATE jobs SET stage_started_at = NULL WHERE id = ?", (job_id,))
 
 
+def _resume_checkout(conn: sqlite3.Connection, job) -> pathlib.Path | None:
+    """Where a job that already finished scanning should resume triage.
+
+    A budget window parks the job without spending an attempt. The deterministic
+    fetch + scan and (once triage started) the copied rootfs are kept, so the next
+    claim goes straight back to triage on the same pinned commit.
+    """
+    if job["resume_stage"] != "triaging":
+        return None
+    repo_dir = str(job["repo_dir"] or "").strip()
+    if not job["commit_sha"] or not repo_dir:
+        return None
+    path = pathlib.Path(repo_dir)
+    if not path.is_dir():
+        # The cached checkout was evicted. Remove any kept sandbox too: its repo link
+        # points at the old path and the fresh scan needs a clean job directory.
+        conn.execute("UPDATE jobs SET resume_stage = NULL WHERE id = ?", (job["id"],))
+        sandbox.destroy(conn, None, job["id"])
+        conn.commit()
+        log.warning("job %s resume checkout missing at %s; re-fetching and scanning",
+                    job["id"], repo_dir)
+        return None
+    return path
+
+
+def _keep_resumable_env(conn: sqlite3.Connection, job_id: int) -> bool:
+    """A queued job at the triage checkpoint keeps its work dir and sandbox rootfs."""
+    row = conn.execute(
+        "SELECT state, resume_stage, paused_at, work_env FROM jobs WHERE id = ?",
+        (job_id,),
+    ).fetchone()
+    return bool(row and row["state"] == "queued" and row["resume_stage"] == "triaging"
+                and row["paused_at"] is None and row["work_env"])
+
+
 def budget_park(conn: sqlite3.Connection, report: dict, job_id: int, reason: str) -> dict:
     """Hand the job back when the LLM cannot be used, without burning an attempt.
 
     A spent dollar window is temporary: the same job keeps its place and runs when the
     window frees. Nothing else starts either, because `pump` checks the same block.
+    `resume_stage` is left untouched; a job parked at the triage checkpoint keeps its
+    job directory, so the next claim does not re-fetch, re-scan or re-copy the rootfs.
     """
     _park(conn, job_id)
     conn.execute("UPDATE jobs SET last_error = ? WHERE id = ?",
@@ -63,6 +101,7 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
                           (job["target_id"],)).fetchone()
     report: dict = {"job_id": job_id, "target": f"{target['owner']}/{target['repo']}"}
     started = time.time()
+    resumed_repo = _resume_checkout(conn, job)
     try:
         # Adopted just before the window closed: hand it straight back, before the
         # checkout or a single scanner runs.
@@ -70,46 +109,62 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
         if block:
             return budget_park(conn, report, job_id, block)
 
-        stage(conn, job_id, wid, "fetching")
-        snapshot = fetch.fetch(conn, target)
-        try:
+        if resumed_repo is not None:
+            report["commit"] = str(job["commit_sha"])[:12]
+            report["resumed"] = True
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM findings WHERE job_id = ? "
+                "AND tool IN ('ast-grep', 'gitleaks')", (job_id,)).fetchone()
+            report["candidates"] = int(row["n"] or 0)
+            snapshot_path = resumed_repo
+            log.info("job %s resuming at triage (%s)", job_id, report["commit"])
+        else:
+            stage(conn, job_id, wid, "fetching")
+            snapshot = fetch.fetch(conn, target)
+            try:
+                conn.execute(
+                    "UPDATE jobs SET commit_sha = ?, branch = ?, committed_at = ?, "
+                    "repo_dir = ? WHERE id = ?",
+                    (snapshot.sha, snapshot.branch, snapshot.committed_at,
+                     str(snapshot.path), job_id),
+                )
+            except sqlite3.IntegrityError:
+                return _duplicate(conn, job, target, snapshot)
+
             conn.execute(
-                "UPDATE jobs SET commit_sha = ?, branch = ?, committed_at = ?, repo_dir = ? "
-                "WHERE id = ?",
-                (snapshot.sha, snapshot.branch, snapshot.committed_at,
-                 str(snapshot.path), job_id),
-            )
-        except sqlite3.IntegrityError:
-            return _duplicate(conn, job, target, snapshot)
+                "UPDATE jobs SET priority = COALESCE((SELECT score FROM targets "
+                "WHERE id = ?), 0) WHERE id = ?", (target["id"], job_id))
+            report["commit"] = snapshot.sha[:12]
+            report["cached"] = snapshot.cached
 
-        conn.execute(
-            "UPDATE jobs SET priority = COALESCE((SELECT score FROM targets WHERE id = ?), 0) "
-            "WHERE id = ?", (target["id"], job_id))
-        report["commit"] = snapshot.sha[:12]
-        report["cached"] = snapshot.cached
+            floor = int(cfg.get(conn, "scan.min_available_mb", 220) or 0)
+            available = memory_available_mb()
+            if available is not None and floor and available < floor:
+                _requeue(conn, job_id, delay_s=60,
+                         error=f"low memory: {available} MB available, floor {floor} MB")
+                return {**report, "state": "waiting for memory"}
 
-        floor = int(cfg.get(conn, "scan.min_available_mb", 220) or 0)
-        available = memory_available_mb()
-        if available is not None and floor and available < floor:
-            _requeue(conn, job_id, delay_s=60,
-                     error=f"low memory: {available} MB available, floor {floor} MB")
-            return {**report, "state": "waiting for memory"}
+            stage(conn, job_id, wid, "scanning")
+            candidates = scanners.run(conn, job_id, snapshot.path)
+            report["candidates"] = len(candidates)
 
-        stage(conn, job_id, wid, "scanning")
-        candidates = scanners.run(conn, job_id, snapshot.path)
-        report["candidates"] = len(candidates)
+            if not owned(conn, job_id, wid):
+                raise Aborted("lost the slot after scanning")
 
-        if not owned(conn, job_id, wid):
-            raise Aborted("lost the slot after scanning")
+            snapshot_path = snapshot.path
+            # The scan is complete: if the window closes before or during triage,
+            # the next claim resumes here instead of repeating the deterministic work.
+            conn.execute(
+                "UPDATE jobs SET resume_stage = 'triaging' WHERE id = ?", (job_id,))
+            job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
 
         # The window can close mid-scan; do not start a triage session that cannot finish.
         block = status.scan_block(conn)
         if block:
             return budget_park(conn, report, job_id, block)
 
-        job = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         stage(conn, job_id, wid, "triaging")
-        verdict = triage.triage(conn, job, target, snapshot.path)
+        verdict = triage.triage(conn, job, target, snapshot_path)
         report["triage"] = verdict
 
         # Pause/preemption during a long unlimited agent session: the agent loop stops
@@ -136,13 +191,15 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
         conn.execute(
             "UPDATE jobs SET state = 'done', finished_at = unixepoch()*1000, "
             "                last_error = NULL, lease_owner = NULL, lease_expires_at = NULL, "
-            "                stage_started_at = NULL, agent_summary = ? "
+            "                stage_started_at = NULL, resume_stage = NULL, "
+            "                agent_summary = ? "
             "WHERE id = ?",
             (summary[:4000] or None, job_id),
         )
         log_event(conn, "job.done", "worker", {
-            "job_id": job_id, "target_id": target["id"], "commit": snapshot.sha[:12],
-            "candidates": len(candidates), "true": true_count,
+            "job_id": job_id, "target_id": target["id"],
+            "commit": str(job["commit_sha"] or "")[:12],
+            "candidates": report.get("candidates", 0), "true": true_count,
             "seconds": int(time.time() - started),
         }, job_id=job_id)
         notify.job_done(conn, job, target, true_count, total)
@@ -150,7 +207,7 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
         report.update(state="done", true=true_count, findings=total,
                       seconds=int(time.time() - started))
         log.info("job %s done: %s candidates, %s true, %ss",
-                 job_id, len(candidates), true_count, report["seconds"])
+                 job_id, report.get("candidates", 0), true_count, report["seconds"])
         return report
 
     except Aborted as exc:
@@ -164,7 +221,10 @@ def run_job(conn: sqlite3.Connection, wid: str, job_id: int) -> dict:
         log.exception("job %s failed", job_id)
         return _fail(conn, job_id, target, exc)
     finally:
-        sandbox.destroy(conn, None, job_id)
+        if _keep_resumable_env(conn, job_id):
+            log.info("job %s kept sandbox for triage resume", job_id)
+        else:
+            sandbox.destroy(conn, None, job_id)
         try:
             conn.commit()
         except sqlite3.Error:
@@ -207,7 +267,7 @@ def _fail(conn: sqlite3.Connection, job_id: int, target, exc: Exception) -> dict
         conn.execute(
             "UPDATE jobs SET state = 'failed', attempts = ?, finished_at = unixepoch()*1000, "
             "                last_error = ?, lease_owner = NULL, lease_expires_at = NULL, "
-            "                stage_started_at = NULL WHERE id = ?",
+            "                stage_started_at = NULL, resume_stage = NULL WHERE id = ?",
             (attempts, error[:1000], job_id),
         )
         # The rule: a failed target leaves the queue. It stays a candidate in Deferred,
