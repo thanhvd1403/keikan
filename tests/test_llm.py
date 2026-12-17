@@ -25,6 +25,7 @@ def check(label, cond, extra=""):
 
 def reset_budget():
     conn.execute("UPDATE jobs SET tokens_used = 0, token_budget = 1000000 WHERE id = 2")
+    conn.execute("DELETE FROM budget_holds")
     conn.commit()
 
 
@@ -157,6 +158,8 @@ check("token_budget=0 is unlimited", llm4._check_budget(50_000_000) is None)
 print("T5 dollar windows")
 reset_budget()
 conn.execute("DELETE FROM llm_calls")
+conn.execute("DELETE FROM budget_holds")
+conn.commit()
 
 
 def add_call(cost, seconds_ago):
@@ -198,6 +201,8 @@ cfg.set_value(conn, "llm.limit_5h_usd", 0)
 cfg.set_value(conn, "llm.limit_daily_usd", 0)
 cfg.set_value(conn, "llm.limit_weekly_usd", 0.02)
 conn.execute("DELETE FROM llm_calls")
+conn.execute("DELETE FROM budget_holds")
+conn.commit()
 add_call(0.5, 8 * 86400)       # outside 7 days: must not count
 w3 = LLM(conn, "triage", job_id=2)
 check("weekly ignores calls older than 7d", w3._check_budget(100) is None)
@@ -210,9 +215,11 @@ try:
 except BudgetStop as exc:
     check("weekly stops", "weekly" in str(exc), str(exc)[:70])
 
-print("T6 reserve: the estimate counts before the call")
+print("T6 remaining cents can be used; a crossed limit holds until reset")
 reset_budget()
 conn.execute("DELETE FROM llm_calls")
+conn.execute("DELETE FROM budget_holds")
+conn.commit()
 add_call(0.004, 60)
 cfg.set_value(conn, "llm.limit_5h_usd", 0.02)
 cfg.set_value(conn, "llm.limit_daily_usd", 0)
@@ -220,11 +227,52 @@ cfg.set_value(conn, "llm.limit_weekly_usd", 0)
 cfg.set_value(conn, "llm.pricing", [{"model": "*", "in": 1000.0, "out": 1000.0,
                                      "cache_read": 0, "cache_write": 0}])
 w5 = LLM(conn, "triage", job_id=2)
+check("call allowed under limit even if estimate would cross",
+      w5._check_budget(4000) is None)
+add_call(0.020, 0)             # the call actually crossed the 0.02 limit
 try:
-    w5._check_budget(4000)     # ~0.006+ estimated cost over the 0.02 limit
-    check("estimated cost reserves budget", False)
+    w5._check_budget(100)
+    check("next call blocked after crossing", False)
 except BudgetStop as exc:
-    check("estimated cost reserves budget", "limit" in str(exc), str(exc)[:70])
+    check("next call blocked after crossing",
+          "5-hour" in str(exc) and "waiting for reset" in str(exc), str(exc)[:80])
+hold = conn.execute("SELECT * FROM budget_holds WHERE window_key = '5-hour'").fetchone()
+check("hold records reset time", hold is not None and hold["until_ms"] > conn.execute(
+    "SELECT unixepoch()*1000").fetchone()[0], dict(hold) if hold else None)
+
+print("T6b hold stays until reset even when old calls partially roll off")
+reset_budget()
+conn.execute("DELETE FROM llm_calls")
+conn.execute("DELETE FROM budget_holds")
+conn.commit()
+cfg.set_value(conn, "llm.limit_5h_usd", 0.02)
+add_call(0.004, 60)            # recent, stays in the window
+add_call(0.020, 4 * 3600)      # older, expires sooner
+w6 = LLM(conn, "triage", job_id=2)
+try:
+    w6._check_budget(100)
+    check("limit hit creates hold", False)
+except BudgetStop:
+    check("limit hit creates hold", True)
+# simulate the older call aging out: spend is now below the limit, but the
+# window that was hit has not reset yet.
+conn.execute(
+    "UPDATE llm_calls SET created_at = unixepoch()*1000 - ? WHERE cost_usd = ?",
+    (5 * 3600 * 1000 + 1000, 0.020))
+conn.commit()
+try:
+    w6._check_budget(100)
+    check("partial roll-off does not resume the job", False)
+except BudgetStop as exc:
+    check("partial roll-off does not resume the job", "waiting for reset" in str(exc),
+          str(exc)[:80])
+# after the reset time passes, the hold clears and calls run again.
+conn.execute("UPDATE budget_holds SET until_ms = unixepoch()*1000 - 1")
+conn.commit()
+check("after reset the gate clears", w6._check_budget(100) is None)
+hold_after = conn.execute(
+    "SELECT * FROM budget_holds WHERE window_key = '5-hour'").fetchone()
+check("expired hold removed", hold_after is None)
 
 print("T7 unconfigured reports why")
 cfg.set_value(conn, "llm.base_url", "")

@@ -727,7 +727,10 @@ repro required) or `uncertain` (evidence required); false leads are dropped rath
 than stored. The full saved reports/evidence JSON for every finding is written to
 `work/triage-results.json` and the review task receives only its path plus the verdict
 counts; it reads or greps what it needs with the file tools instead of receiving the
-whole triage dump at once. Review runs offline (`bash_net` forced off) and is steered to
+whole triage dump at once. The JSON contains every finding with its id, fingerprint,
+scanner and triaged severity, location, verdict, confidence, latest reason, detail,
+repro, evidence and verdict metadata/stage/timestamp, so the review agent can build on
+triage and avoid repeating verified candidates. Review runs offline (`bash_net` forced off) and is steered to
 read only the checkout, not upstream downloads, audit PDFs, or sleeps. `review.model`
 picks its model and `review.instructions` appends operator steering, like
 `recon.instructions`.
@@ -784,17 +787,16 @@ Hard rules (enforced in code, not in the prompt):
   of completed. A scan whose candidates can never be judged is wasted CPU, so the
   deterministic stages are not an exception. If phase 1 is already complete and the
   separate review pass hits a window, the job is parked at `resume_stage='reviewing'`
-  and resumes the **same persisted review session** when the window frees (its messages
+  and resumes the **same persisted review session** when the window resets (its messages
   are already on disk; no new session is opened and no task is rebuilt). Only a completed
-  review marks the job `done`. The lock
-  is derived from spend on every tick, so the pipeline resumes by itself when the window
-  frees; a missing API key blocks the same way. A job parked after deterministic scanning
-  records `jobs.resume_stage='triaging'` (or `'reviewing'` once phase 1 is complete),
-  keeps its job directory (including the copied rootfs), and on the next claim resumes
-  at that checkpoint on the same pinned commit without re-fetching, re-scanning or
-  re-copying the rootfs. Non-budget review failures retry the job rather than marking it
-  done. If the cached checkout vanished in the meantime, the kept sandbox is removed and
-  the deterministic stages run again.
+  review marks the job `done`. The lock is derived from spend on every tick, so the
+  pipeline resumes by itself after the reset; a missing API key blocks the same way. A
+  job parked after deterministic scanning records `jobs.resume_stage='triaging'` (or
+  `'reviewing'` once phase 1 is complete), keeps its job directory (including the copied
+  rootfs), and on the next claim resumes at that checkpoint on the same pinned commit
+  without re-fetching, re-scanning or re-copying the rootfs. Non-budget review failures
+  retry the job rather than marking it done. If the cached checkout vanished in the
+  meantime, the kept sandbox is removed and the deterministic stages run again.
 - `true` requires evidence and reproduction. `save_finding` rejects it without a
   `file:line` citation or verification steps, while the model can still fix it. Evidence
   paths must exist inside the checkout and cited lines must be within the file. A
@@ -865,12 +867,17 @@ usage shape falls back to the OpenAI spelling, where `prompt_tokens` *includes* 
 reads; that is normalised to uncached input at the edge so the formula never changes.
 
 Limits are dollar amounts over rolling windows: `llm.limit_5h_usd`, `llm.limit_daily_usd`,
-`llm.limit_weekly_usd` (0 = no limit). Before every call the adapter asks two questions —
-is any window already at its limit, and would the estimated cost of this call cross it —
-and refuses on either. Hitting a limit stops the whole pipeline: triage, recon, and the
-queue that feeds them. `status.scan_block()` derives the lock from spend, so the pump
-starts again on the first tick after the window frees. `triage.enabled=false` remains the
-explicit way to run deterministic scans with no LLM at all.
+`llm.limit_weekly_usd` (0 = no limit). Before every call the adapter only asks whether a
+window is already at or over its limit; it does **not** reserve the call's estimated
+cost, so a call is still allowed when only a few cents remain (and may cross the limit;
+actual provider cost is recorded afterwards). Once a window is hit, the next call is
+refused and a `budget_holds` row records the reset time (one full window past the latest
+call in the window). While the hold is active the whole pipeline stays stopped —
+`status.scan_block()` reports it with the reset time, the pump refuses to start, and the
+worker does not re-claim the parked job as old calls partially roll off — so there is
+one park event, not a `review.start`/`job.budget` loop. After the hold expires, the next
+claim rebuilds the next LLM call from the persisted session. `triage.enabled=false`
+remains the explicit way to run deterministic scans with no LLM at all.
 
 ---
 

@@ -1,5 +1,6 @@
 """Review budget stops park the job at the review checkpoint and resume later."""
 import os
+import json
 import pathlib
 import re
 import sys
@@ -172,6 +173,23 @@ check("review gets the triage results path, not the whole triage dump",
       captured["task"][:500])
 check("full triage-results.json existed during review with the stored reason",
       captured["json_file"] and "not reachable from production" in captured["json_text"])
+try:
+    triage_rows = json.loads(captured["json_text"])
+except ValueError:
+    triage_rows = []
+row0 = triage_rows[0] if triage_rows else {}
+check("triage results include full verdict report and identifiers",
+      len(triage_rows) == 1
+      and bool(row0.get("fingerprint"))
+      and row0.get("verdict") == "false"
+      and row0.get("triage_state") == "false"
+      and row0.get("verdict_stage") == 1
+      and row0.get("reason") == "not reachable from production"
+      and row0.get("verdict_count") == 1
+      and bool(row0.get("path")) and row0.get("line") == 10
+      and row0.get("evidence") is not None
+      and "scan_severity" in row0,
+      row0)
 check("resume_stage and work_env cleared",
       row["resume_stage"] is None and row["work_env"] is None, dict(row))
 check("job dir removed after completion", not job_dir.exists())

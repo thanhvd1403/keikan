@@ -174,12 +174,18 @@ def _review_task(conn: sqlite3.Connection, job, target, repo, env) -> str:
             f"{r['triage_state']}={r['n']}" for r in counts))
     results = conn.execute(
         """
-        SELECT f.id, f.tool, f.rule_id, f.severity, f.capability, f.path, f.line,
-               f.snippet, f.message, f.triage_state, f.confidence, f.cwe, f.detail,
-               f.repro, f.evidence,
-               (SELECT v.reason FROM triage_verdicts v WHERE v.finding_id = f.id
-                 ORDER BY v.id DESC LIMIT 1) AS reason
-        FROM findings f WHERE f.job_id = ?
+        SELECT f.id, f.fingerprint, f.tool, f.rule_id, f.severity, f.scan_severity,
+               f.capability, f.cwe, f.path, f.line, f.col, f.snippet, f.message,
+               f.triage_state, f.confidence, f.detail, f.repro, f.evidence,
+               f.confirmed_at,
+               v.verdict AS verdict, v.reason AS reason, v.stage AS verdict_stage,
+               v.model AS verdict_model, v.created_at AS verdict_at,
+               (SELECT COUNT(*) FROM triage_verdicts v2
+                 WHERE v2.finding_id = f.id) AS verdict_count
+        FROM findings f
+        LEFT JOIN triage_verdicts v ON v.id = (
+            SELECT MAX(v3.id) FROM triage_verdicts v3 WHERE v3.finding_id = f.id)
+        WHERE f.job_id = ?
         ORDER BY CASE f.triage_state
                    WHEN 'true' THEN 0 WHEN 'uncertain' THEN 1
                    WHEN 'duplicate' THEN 2 ELSE 3 END,
@@ -199,8 +205,9 @@ def _review_task(conn: sqlite3.Connection, job, target, repo, env) -> str:
     if results_file:
         lines.append("")
         lines.append(
-            "Full stage-1 verification results for every finding (verdict, confidence, "
-            "reason, evidence, repro and detail) are in "
+            "Full stage-1 verification results for every finding (id, fingerprint, "
+            "scanner/triaged severity, location, verdict, confidence, reason, detail, "
+            "repro, evidence and verdict metadata) are in "
             f"`{results_file}`. Read or grep that file yourself for the areas you review "
             "instead of reading everything at once; the read tool supports offset/limit "
             "and caps each response at 50 KB. Build on those results and focus on "

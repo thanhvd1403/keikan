@@ -1,13 +1,21 @@
 """What a conversation is allowed to spend.
 
-The gate is checked *before* a request leaves the process and reconciled against the
+The gate is checked *before* a request leaves the process and reconciled against
 reported usage afterwards. A job that runs out of budget stops triaging; it never
 stops scanning.
+
+Dollar windows are rolling. While spend is under a limit the call is allowed even
+if only a few cents remain (and even if the call's estimated cost may cross the
+limit); the cost is recorded afterwards. Once a limit is reached, a hold row is
+written until the window has fully rolled clear (latest call + window length), so
+the worker waits for the reset instead of re-claiming the job every time old calls
+age off by a few cents. The next call is then rebuilt from the persisted session.
 """
 
 from __future__ import annotations
 
 import sqlite3
+import time
 
 from .. import config as cfg
 from .wire import Usage, wire_model
@@ -15,6 +23,13 @@ from .wire import Usage, wire_model
 
 class BudgetStop(RuntimeError):
     """No tokens left for this job, or the dollar window is spent."""
+
+
+def _reset_label(until_ms: int) -> str:
+    try:
+        return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(until_ms / 1000))
+    except (OverflowError, OSError, ValueError):
+        return str(until_ms)
 
 
 class Budget:
@@ -54,6 +69,46 @@ class Budget:
         ).fetchone()
         return float(row["c"] or 0)
 
+    def _latest_call_ms(self, seconds: int) -> int | None:
+        row = self.conn.execute(
+            "SELECT MAX(created_at) AS last FROM llm_calls "
+            "WHERE created_at >= unixepoch()*1000 - ?",
+            (seconds * 1000,),
+        ).fetchone()
+        return int(row["last"]) if row and row["last"] is not None else None
+
+    def _hold(self, label: str) -> sqlite3.Row | None:
+        return self.conn.execute(
+            "SELECT * FROM budget_holds WHERE window_key = ?", (label,)).fetchone()
+
+    def _set_hold(self, label: str, limit: float, until_ms: int, reason: str) -> None:
+        now = int(time.time() * 1000)
+        self.conn.execute(
+            """
+            INSERT INTO budget_holds (window_key, limit_usd, until_ms, reason,
+                                      created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(window_key) DO UPDATE SET
+              limit_usd = excluded.limit_usd,
+              until_ms = excluded.until_ms,
+              reason = excluded.reason,
+              updated_at = excluded.updated_at
+            """,
+            (label, float(limit), int(until_ms), reason[:500], now, now),
+        )
+
+    def _clear_hold(self, label: str) -> None:
+        self.conn.execute("DELETE FROM budget_holds WHERE window_key = ?", (label,))
+
+    def _reset_ms(self, seconds: int, now_ms: int) -> int:
+        """When the window is completely clear of the calls that filled it."""
+        latest = self._latest_call_ms(seconds)
+        if latest is None:
+            return now_ms
+        # created_at is floored to a SQLite second and spent() uses `>=`, so go one
+        # whole second past latest + window to guarantee the latest call is outside.
+        return max(now_ms, (latest // 1000 + seconds + 1) * 1000)
+
     def price_for(self, model: str | None = None) -> dict:
         """Per-1M rates for this model, falling back to the `*` row."""
         rows = self.conf.get("llm.pricing") or []
@@ -87,23 +142,49 @@ class Budget:
         if budget and estimate > remaining:
             raise BudgetStop(f"token budget: need ~{estimate}, {remaining} left of {budget}")
 
-        # Reserve this call's estimated cost before making it, so a limit is never
-        # crossed by one whole request.
-        est = self.cost_of(Usage(tokens_in=estimate,
-                                 tokens_out=self.max_output_tokens))
+        now_ms = int(time.time() * 1000)
+        blocked: list[str] = []
         for label, seconds, limit in self.windows():
-            if not limit:
-                continue
             used = self.spent(seconds)
+            hold = self._hold(label)
+            if not limit:
+                if hold is not None:
+                    self._clear_hold(label)
+                continue
+            if hold is not None:
+                until_ms = int(hold["until_ms"])
+                limit_changed = abs(float(hold["limit_usd"]) - float(limit)) > 1e-9
+                # A config change or a cleared ledger makes the old hold stale.
+                if limit_changed or until_ms <= now_ms or used <= 0:
+                    self._clear_hold(label)
+                    hold = None
+            if hold is not None:
+                until_ms = int(hold["until_ms"])
+                blocked.append(
+                    f"{label} spend limit reached (${used:.2f} of ${limit:.2f}); "
+                    f"waiting for reset at {_reset_label(until_ms)}"
+                )
+                continue
             if used >= limit:
-                raise BudgetStop(f"{label} spend limit reached (${used:.2f} of ${limit:.2f})")
-            if used + est > limit:
-                raise BudgetStop(
-                    f"{label} spend limit: ${used:.2f} used of ${limit:.2f}, "
-                    f"this call is ~${est:.2f}")
+                # Let the call that consumed the last cents run; the *next* call
+                # records this hold and waits until the window has rolled clear.
+                until_ms = self._reset_ms(seconds, now_ms)
+                self._set_hold(
+                    label, limit, until_ms,
+                    f"{label} spend limit reached (${used:.2f} of ${limit:.2f})",
+                )
+                blocked.append(
+                    f"{label} spend limit reached (${used:.2f} of ${limit:.2f}); "
+                    f"waiting for reset at {_reset_label(until_ms)}"
+                )
+            # Under the limit: do NOT reserve the estimated call cost. A call is
+            # allowed while any budget remains, even if it crosses the limit; the
+            # actual cost is recorded afterwards and the next call is blocked.
+        if blocked:
+            raise BudgetStop("; ".join(blocked))
 
     def record(self, usage: Usage, status: str, latency_ms: int,
-                model: str | None = None) -> float:
+               model: str | None = None) -> float:
         cost = self.cost_of(usage, model)
         self.conn.execute(
             """

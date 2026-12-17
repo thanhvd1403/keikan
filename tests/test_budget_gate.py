@@ -26,6 +26,7 @@ def reset(limit=0.0, spent=0.0):
         cfg.set_value(conn, key, 0)
     cfg.set_value(conn, "llm.limit_5h_usd", limit)
     conn.execute("DELETE FROM llm_calls")
+    conn.execute("DELETE FROM budget_holds")
     if spent:
         conn.execute(
             "INSERT INTO llm_calls (job_id, purpose, model, tokens_in, tokens_out, "
@@ -62,6 +63,38 @@ cfg.set_value(conn, "triage.enabled", True)
 print("T4 the window freeing lifts the lock by itself")
 reset(limit=0.10, spent=0.05)
 check("under the limit => clear", status.scan_block(conn) == "")
+
+print("T4b a hit window holds until reset instead of retrying on tiny roll-offs")
+reset(limit=0.10)
+conn.execute(
+    "INSERT INTO llm_calls (job_id, purpose, model, tokens_in, tokens_out, cost_usd, "
+    "created_at) VALUES (NULL, 'review', 'm', 1, 1, 0.05, unixepoch()*1000 - ?)",
+    (4 * 3600 * 1000,))
+conn.execute(
+    "INSERT INTO llm_calls (job_id, purpose, model, tokens_in, tokens_out, cost_usd, "
+    "created_at) VALUES (NULL, 'review', 'm', 1, 1, 0.06, unixepoch()*1000 - ?)",
+    (60 * 1000,))
+conn.commit()
+block1 = status.scan_block(conn)
+hold = conn.execute("SELECT * FROM budget_holds WHERE window_key = '5-hour'").fetchone()
+check("hit window blocks with a reset time",
+      "5-hour" in block1 and "waiting for reset" in block1 and hold is not None,
+      (block1, dict(hold) if hold else None))
+check("pump refuses while the hold is active", pump(conn, owner="gate-test") is None)
+check("hold survives status checks", conn.execute(
+    "SELECT COUNT(*) FROM budget_holds WHERE window_key = '5-hour'").fetchone()[0] == 1)
+# Simulate the older call rolling off: spend is now 0.06 < 0.10, but the
+# window that was hit has not reset, so the hold must still block.
+conn.execute(
+    "UPDATE llm_calls SET created_at = unixepoch()*1000 - ? WHERE cost_usd = 0.05",
+    (5 * 3600 * 1000 + 1000,))
+conn.commit()
+block2 = status.scan_block(conn)
+check("partial roll-off does not reopen the gate",
+      "waiting for reset" in block2, block2)
+conn.execute("UPDATE budget_holds SET until_ms = unixepoch()*1000 - 1")
+conn.commit()
+check("after reset the gate clears", status.scan_block(conn) == "")
 
 print("T5 a missing key blocks the same way")
 reset()
