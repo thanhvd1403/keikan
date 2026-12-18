@@ -127,7 +127,25 @@ def _skip_reason_for_path(path: str) -> str:
     return ""
 
 
-def _classify(path: str, data: bytes, *, named: bool = False) -> tuple[bool, str, str]:
+def _path_kind(path: str) -> str:
+    """Code/config role decided from the path alone (empty when not reviewable)."""
+    ext = _suffix(path)
+    if ext in CODE_EXT:
+        return "code"
+    if (ext in CONFIG_EXT or NAMED_RE.search(path)
+            or path.rsplit("/", 1)[-1] in ALWAYS_REVIEW_NAMES):
+        return "config"
+    return ""
+
+
+def _line_count(data: bytes) -> int:
+    if not data:
+        return 0
+    return data.count(b"\n") + (0 if data.endswith(b"\n") else 1)
+
+
+def _classify(path: str, data: bytes, *, named: bool = False,
+              kind_hint: str = "") -> tuple[bool, str, str]:
     """Return (review, kind, skip_reason) for one file's bytes."""
     if not data:
         return False, "", "empty"
@@ -135,25 +153,20 @@ def _classify(path: str, data: bytes, *, named: bool = False) -> tuple[bool, str
         return False, "", "git lfs pointer"
     if b"\x00" in data[:8000]:
         return False, "", "binary"
-    text = data.decode("utf-8", "replace")
-    lines = text.splitlines()
-    if len(data) / max(len(lines), 1) > MEAN_LINE_LENGTH:
+    lines = _line_count(data)
+    if len(data) / max(lines, 1) > MEAN_LINE_LENGTH:
         return False, "", "generated/minified"
-    if GENERATED_HEAD_RE.search("\n".join(lines[:5])):
+    head = data[:4096].decode("utf-8", "replace").splitlines()[:5]
+    if GENERATED_HEAD_RE.search("\n".join(head)):
         return False, "", "generated"
-    ext = _suffix(path)
-    kind = ""
-    if ext in CODE_EXT:
-        kind = "code"
-    elif (ext in CONFIG_EXT or NAMED_RE.search(path)
-          or path.rsplit("/", 1)[-1] in ALWAYS_REVIEW_NAMES):
-        kind = "config"
-    elif "." not in path.rsplit("/", 1)[-1] and len(data) >= 3 and data.startswith(b"#!"):
-        kind = "code"
-    elif named:
-        kind = "config"
-    else:
-        return False, "", "not code or configuration"
+    kind = kind_hint or _path_kind(path)
+    if not kind:
+        if "." not in path.rsplit("/", 1)[-1] and len(data) >= 3 and data.startswith(b"#!"):
+            kind = "code"
+        elif named:
+            kind = "config"
+        else:
+            return False, "", "not code or configuration"
     if kind == "config" and len(data) > MAX_CONFIG_BYTES and not named:
         return False, "", "large data/config file"
     return True, kind, ""
@@ -243,49 +256,75 @@ def build_plan(repo: pathlib.Path, *, commit: str = "",
     reviewed: list[dict] = []
     skipped: dict[str, dict] = {}
 
-    for dirpath, dirnames, filenames in os.walk(repo, followlinks=False):
-        root = pathlib.Path(dirpath)
-        # Prune VCS/vendor/generated directories, but record them in the ledger.
-        keep_dirs = []
-        for name in sorted(dirnames):
-            rel = (root / name).relative_to(repo).as_posix()
-            if (root / name).is_symlink():
-                _add_skip(skipped, "symbolic link", rel + "/", kind="directory")
-            elif name in SKIP_DIRS:
-                reason = ("version control" if name in VCS_DIRS else
-                          "vendored dependencies" if name in VENDOR_DIRS else
-                          "generated/build output")
-                _add_skip(skipped, reason, rel + "/", kind="directory")
-            else:
-                keep_dirs.append(name)
-        dirnames[:] = keep_dirs
-        for name in sorted(filenames):
-            full = root / name
-            rel = full.relative_to(repo).as_posix()
-            if full.is_symlink():
-                _add_skip(skipped, "symbolic link", rel)
-                continue
+    def walk(directory: pathlib.Path, prefix: str) -> None:
+        try:
+            entries = sorted(os.scandir(directory), key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            rel = f"{prefix}/{entry.name}" if prefix else entry.name
             try:
-                st = full.stat()
+                is_link = entry.is_symlink()
+                is_dir = None if is_link else entry.is_dir(follow_symlinks=False)
+                is_file = None if is_link else entry.is_file(follow_symlinks=False)
             except OSError:
                 _add_skip(skipped, "not readable", rel)
                 continue
-            if not full.is_file():
+            if is_link:
+                _add_skip(skipped, "symbolic link", rel + ("/" if entry.is_dir() else ""),
+                          kind="directory" if entry.is_dir() else "file")
+                continue
+            if is_dir:
+                if entry.name in SKIP_DIRS:
+                    reason = ("version control" if entry.name in VCS_DIRS else
+                              "vendored dependencies" if entry.name in VENDOR_DIRS else
+                              "generated/build output")
+                    _add_skip(skipped, reason, rel + "/", kind="directory")
+                else:
+                    walk(pathlib.Path(entry.path), rel)
+                continue
+            if not is_file:
                 _add_skip(skipped, "not a regular file", rel)
                 continue
             path_reason = _skip_reason_for_path(rel)
             if path_reason:
                 _add_skip(skipped, path_reason, rel)
                 continue
-            if st.st_size > MAX_READ_BYTES:
-                _add_skip(skipped, "larger than 32 MB", rel)
-                continue
+            kind = _path_kind(rel)
             try:
-                data = full.read_bytes()
+                st = entry.stat(follow_symlinks=False)
             except OSError:
                 _add_skip(skipped, "not readable", rel)
                 continue
-            review, kind, reason = _classify(rel, data)
+            if st.st_size == 0:
+                _add_skip(skipped, "empty", rel)
+                continue
+            if st.st_size > MAX_READ_BYTES:
+                _add_skip(skipped, "larger than 32 MB", rel)
+                continue
+            if kind == "config" and st.st_size > MAX_CONFIG_BYTES:
+                _add_skip(skipped, "large data/config file", rel)
+                continue
+            if not kind:
+                if "." in entry.name:
+                    _add_skip(skipped, "not code or configuration", rel)
+                    continue
+                try:
+                    with open(entry.path, "rb") as fh:
+                        if fh.read(2) != b"#!":
+                            _add_skip(skipped, "not code or configuration", rel)
+                            continue
+                except OSError:
+                    _add_skip(skipped, "not readable", rel)
+                    continue
+                kind = "code"
+            try:
+                with open(entry.path, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                _add_skip(skipped, "not readable", rel)
+                continue
+            review, final_kind, reason = _classify(rel, data, kind_hint=kind)
             if not review:
                 _add_skip(skipped, reason, rel)
                 continue
@@ -293,9 +332,11 @@ def build_plan(repo: pathlib.Path, *, commit: str = "",
                 "path": rel,
                 "blob": _blob_id(data),
                 "bytes": len(data),
-                "lines": len(data.decode("utf-8", "replace").splitlines()),
-                "kind": kind,
+                "lines": _line_count(data),
+                "kind": final_kind,
             })
+
+    walk(repo, "")
 
     units = make_units(reviewed, max_files, max_bytes)
     files_map = {f["path"]: {k: f[k] for k in ("blob", "bytes", "lines", "kind")}
