@@ -138,8 +138,8 @@ def run(conn: sqlite3.Connection, worker: str | None = None, *,
         )
         result = agent_loop.run(
             llm, tools, system, task,
-            max_steps=int(conf.get("recon.max_steps") or 14),
-            max_seconds=int(conf.get("agent.max_seconds") or 0),
+            max_steps=int(conf.get("recon.max_steps") or 0) or None,
+            max_seconds=int(conf.get("agent.max_seconds") or 0) or None,
             finish_tool="finish",
             # The operator's recon switch is live: flipping it stops the pass at the
             # next step boundary, without waiting for the interval to come round.

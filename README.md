@@ -236,13 +236,23 @@ with no unit file involved. Undo with `tailscale serve --http=80 off`.
    **Config → `triage.enabled = false`**: ast-grep and gitleaks still run, no LLM call is
    made, and the queue is allowed to start even without a key.
 6. **Config → Review**: `review.enabled` defaults on and runs the separate source-review
-   pass after every scanner candidate has a verdict. It gets the path to
-   `work/triage-results.json` and reads only the entries it needs, runs offline, and
-   resumes after budget stops until it completes. `review.instructions` steers its risk
-   priorities; `agent.max_subagents` (default 2, 0 = off) caps background children.
-   Step and wall-clock limits default to 0 (unlimited); set `agent.max_steps` /
-   `agent.max_seconds` only if you want a per-session cap. Context compaction triggers
-   at `agent.context_tokens` (default 600000; 0 = off) and keeps the newest
+   pass after every scanner candidate has a verdict. It follows Cloudflare's
+   unit-review workflow: a deterministic planner splits all code and configuration files
+   into non-overlapping units (`work/review-plan.json`), one independent reviewer reads
+   each unit completely, and a coverage ledger (`work/review-coverage.md` /
+   `review-coverage.json`) records every unit and every exclusion with a reason. After
+   all units are done, a cross-unit pass resolves leads and checks cross-file defects;
+   it reads `work/triage-results.json` / `work/review-findings.json` and the per-unit
+   notes instead of repeating unit work. Review runs offline and resumes unfinished
+   unit/cross-unit sessions after budget stops. `review.instructions` steers its risk
+   priorities; `review.unit_max_files` / `review.unit_max_bytes` (default 12 / 96000)
+   size the units as a partition, not a work cap; `agent.max_subagents` (default 2)
+   sets concurrent reviewers (0 runs review units sequentially and disables triage
+   delegation). Step and wall-clock limits default to 0 (unlimited) for recon,
+   verification, review and subagents; set `agent.max_steps` / `agent.max_seconds` /
+   `recon.max_steps` only if you want a per-session cap, and note the build resets
+   old default-owned values to 0. Context compaction triggers at
+   `agent.context_tokens` (default 600000; 0 = off) and keeps the newest
    `agent.compact_keep_tokens` (default 15000) verbatim. The dollar windows remain the
    real brake.
 

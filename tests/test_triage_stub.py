@@ -64,13 +64,17 @@ class StubLLM:
     def chat(self, messages, tools=None, model=None):
         system = messages[0]["content"]
         if "source-review agent" in system:
-            kind = "review"
+            kind = "review" if "cross-unit pass" in system else "unit"
         else:
             kind = "verify"
         if self.kind is None:
             self.kind = kind
         self.step += 1
         if self.kind == "review":
+            call = ToolCall(id="r-cross", name="finish",
+                            arguments={"summary": "cross-unit pass complete"},
+                            raw_arguments="")
+        elif self.kind == "unit":
             if self.step == 1:
                 call = ToolCall(id="r1", name="save_finding", arguments={
                     "verdict": "true", "severity": "high", "capability": "rce",

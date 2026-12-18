@@ -104,7 +104,7 @@ KEYS: dict[str, str] = {
     "recon.github_token_env": "Env var holding a GitHub token; optional, raises the API limit 10 → 30/min.",
     "recon.exa_mcp_url": "Exa MCP endpoint for web search; the hosted server needs no key.",
     "recon.model": "Model for discovery. Empty reuses llm.model.",
-    "recon.max_steps": "Tool-call budget for one discovery pass.",
+    "recon.max_steps": "Steps allowed in one discovery pass; 0 = unlimited.",
     "recon.max_added": "Most targets one pass may add, so the queue cannot outgrow the scanner.",
     "recon.instructions": "Extra guidance appended to the recon system prompt. Plain text; empty = defaults only.",
 
@@ -130,11 +130,13 @@ KEYS: dict[str, str] = {
     "review.enabled": "Run the source-review pass after every scanner candidate has a verdict.",
     "review.model": "Model for the source-review pass; empty uses triage.model or triage.l1_model.",
     "review.instructions": "Extra guidance appended to the review system prompt. Plain text; empty = defaults only.",
+    "review.unit_max_files": "Files per review unit; a partition size, not a cap on total review work.",
+    "review.unit_max_bytes": "Bytes per review unit; large directories are split, never silently skipped.",
 
     # agent / sandbox
     "agent.max_steps": "Steps allowed in one main agent session; 0 = unlimited.",
     "agent.max_seconds": "Wall-clock limit for one agent session; 0 = unlimited.",
-    "agent.max_subagents": "Background subagents a main agent may run at once; 0 disables delegation.",
+    "agent.max_subagents": "Concurrent subagents; 0 disables triage delegation and runs review units one at a time.",
     "agent.bash_timeout_s": "Kill a single bash command after this many seconds.",
     "agent.max_output_kb": "Trim shell output above this size before it reaches the model (default 50 KB).",
     "agent.bash_net": "Allow network inside bash; apt, npm and pip need it.",

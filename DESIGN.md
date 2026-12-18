@@ -116,7 +116,8 @@ Rules that keep it safe:
       scanners.py           # ast-grep (+ gitleaks) → Candidate → findings
       finding_tools.py      # save_finding rules + finish gate, shared by main and children
       triage.py             # stage 1: batched verification, finish gate, delegation
-      review.py             # stage 2: risk-prioritised source review pass
+      review.py             # stage 2: unit reviewers, coverage ledger, cross-unit pass
+      review_plan.py        # deterministic unit planner + per-job coverage ledger
     recon/
       agent.py              # the hourly pass when the queue is empty: queue snapshot → sources → add_target
       github.py             # unauth search/repo, rate buckets in SQLite
@@ -666,7 +667,7 @@ Stage 0 is deterministic and free. The LLM work has two separate passes:
 |---|---|---|---|
 | 0 | whole repo | 0 tokens | ast-grep + gitleaks produce candidate sinks |
 | 1 | candidates in batches of `triage.batch_size` + the repo + a shell | budgeted | one verdict per candidate: `true`, `false`, `uncertain`, `duplicate` |
-| 2 | the repo + path to stage-1 results JSON + a shell | budgeted | risk-prioritised source review for bugs the rules missed |
+| 2 | deterministic review units + path to results JSON + a shell | budgeted | every-file unit review + coverage ledger + cross-unit pass for bugs the rules missed |
 
 Stage 0 skips generated/vendored trees that are not source under review: ast-grep
 filters node_modules/vendor/dist/build/coverage/minified and snapshot-output paths, and
@@ -716,33 +717,65 @@ cancellations); failures log the exact stop reason including `finish_reason`, an
 default LLM request timeout is 300s. A budget stop in a child sets a shared fatal reason
 that cancels the parent and siblings at the next step boundary and parks the job.
 
-**Stage 2 — risk-prioritised review.** After every candidate has a verdict, including
-when stage 0 found nothing (`review.enabled`, default true), a fresh session maps the
-attack surface in risk order: entry points and trust boundaries, auth/session/access
-control, injection and execution, secrets/crypto, concurrency/logic/memory, and
-cross-file gaps the single-file rules cannot see. It gets the same tools plus
-`save_finding` with new findings allowed, and can delegate `reviewer` and `explorer`
-children. New findings are inserted as `tool='agent'` and must be `true` (evidence and
-repro required) or `uncertain` (evidence required); false leads are dropped rather
-than stored. The full saved reports/evidence JSON for every finding is written to
-`work/triage-results.json` and the review task receives only its path plus the verdict
-counts; it reads or greps what it needs with the file tools instead of receiving the
-whole triage dump at once. The JSON contains every finding with its id, fingerprint,
-scanner and triaged severity, location, verdict, confidence, latest reason, detail,
-repro, evidence and verdict metadata/stage/timestamp, so the review agent can build on
-triage and avoid repeating verified candidates. Review runs offline (`bash_net` forced off) and is steered to
-read only the checkout, not upstream downloads, audit PDFs, or sleeps. `review.model`
-picks its model and `review.instructions` appends operator steering, like
-`recon.instructions`.
+**Stage 2 — unit-based review with a coverage ledger.** After every candidate has a
+verdict, including when stage 0 found nothing (`review.enabled`, default true), the
+pass follows Cloudflare's `security-audit-skill` unit-review workflow (MIT; see
+`THIRD_PARTY_NOTICES.md`). The deterministic planner in
+`keikan/worker/review_plan.py` walks the checkout and classifies every file: code
+extensions, configuration/template/CI/agent-instruction files and shebang scripts are
+reviewable; vendored/dependency directories, VCS metadata, generated/minified/binary/
+lock files, docs and oversized data files are excluded, and **every directory/file
+exclusion is recorded with a reason**. Reviewable files are partitioned into
+non-overlapping units, keeping directories together where possible and splitting a
+large directory into parts; `review.unit_max_files` (12) and
+`review.unit_max_bytes` (96000) size the units only — they are a partition, not a cap
+on how much work the pass may do. The immutable plan is `work/review-plan.json`; its
+mutable coverage ledger is `work/review-coverage.json` plus
+`work/review-coverage.md`.
+
+Every unit gets its own persisted `review-unit` child session with its own LLM client
+and SQLite connection. A unit reviewer reads all files of its unit completely, makes
+two passes (input-to-sink data flow, then absent/uneven controls), builds on
+`work/triage-results.json` without repeating stage-1 verification, writes
+`work/unit-notes/<unit>.md` (covered files, findings, leads for other units, open
+questions), saves new findings as `true` (evidence and repro required) or `uncertain`
+(evidence required) with `tool='agent'`, and calls `finish`. Units are independent and
+run up to `agent.max_subagents` at a time (default 2; 0 runs them sequentially so
+coverage is never disabled). Because every reviewed file belongs to exactly one unit
+and the ledger keeps completed units `done` across retries/resumes, a unit is never
+reviewed twice and no reviewable file is silently skipped. An unfinished unit session
+is resumed in place after a budget stop or error; its status is never silently treated
+as clean.
+
+Only when every unit is `done` does the separate cross-unit review session start. It
+reads `work/review-coverage.md` / `.json`, `work/unit-notes/*.md`,
+`work/triage-results.json` and the post-unit snapshot `work/review-findings.json`, and
+resolves leads/open questions, groups root causes and checks defects that span unit
+boundaries; it does not re-review every unit from scratch. It has file/shell tools,
+`save_finding` with new findings allowed, and `finish`; `finish` is rejected while any
+unit is not done or any finding is pending verification. New findings are inserted as
+`tool='agent'` and must be `true` or `uncertain`; false leads are dropped rather than
+stored. The two JSON snapshots contain every finding with its id, fingerprint, scanner
+and triaged severity, location, verdict, confidence, latest reason, detail, repro,
+evidence and verdict metadata/stage/timestamp, so the agents can build on triage and
+avoid repeating verified candidates without receiving the whole triage dump in a
+prompt. Review runs offline (`bash_net` forced off) and is steered to read only the
+checkout, not upstream downloads, audit PDFs, or sleeps. `review.model` picks its model
+and `review.instructions` appends operator steering to both unit and cross-unit
+sessions, like `recon.instructions`. The report includes `units_total`, `units_done`,
+`files_reviewed` and `files_excluded` (plus the plan/ledger paths under the job's
+`work/` directory while it is kept).
 
 Hard rules (enforced in code, not in the prompt):
 
-- **No default step or wall-clock limit.** `agent.max_steps` and `agent.max_seconds`
-  default to `0` (unlimited) for main sessions and subagents; the dollar windows below
-  are the spend control. Setting either to a positive number still stops a session at
-  that limit. Every agent step calls `lease.touch()`, renewing the job lease and the
-  worker's `last_seen` row, and checks pause/preemption: a job that loses its slot
-  stops at the next step boundary and is parked, not marked done.
+- **No default step or wall-clock limit.** `agent.max_steps`, `agent.max_seconds` and
+  `recon.max_steps` default to `0` (unlimited) for verification, review, unit
+  reviewers, subagents and recon; the dollar windows below are the only intended brake
+  on how long or how many steps an agent may run. Migration `017` resets old
+  default-owned finite values to `0`; an explicit operator value still stops a session
+  at that limit if set. Every agent step calls `lease.touch()`, renewing the job lease
+  and the worker's `last_seen` row, and checks pause/preemption: a job that loses its
+  slot stops at the next step boundary and is parked, not marked done.
 - **Durable sessions on disk (OpenCode design).** Every agent conversation is a
   row in `sessions` with a stable `ses_…` id, purpose/agent/title/model/work directory,
   status, resume count, token/cost totals and metadata; its transcript is an ordered,
@@ -889,12 +922,14 @@ surfaces do not share state:
 **Verification main** (one scan slot, one job, one batch): `read`, `grep`, `write`,
 `edit`, `bash`, `save_finding`, `task`, `task_cancel`, `finish`.
 
-**Review main** (one job, after verification): the same surface, with `save_finding`
-allowing new `tool='agent'` findings as `true` or `uncertain`.
+**Review cross-unit main** (one job, after all units are done): file/shell tools +
+`save_finding` (new `tool='agent'` findings as `true` or `uncertain`) + `finish`. It has
+no `task` tool because unit reviewers already covered the files deterministically.
 
 **Background children** (depth 1): `verifier` gets file/shell + `save_finding` (stage 1)
-+ `finish`; `reviewer` gets file/shell + `save_finding` (stage 2, new findings allowed)
-+ `finish`; `explorer` gets file/shell + `finish` only. Children never get `task`.
++ `finish`; stage-2 unit `reviewer` sessions get file/shell + `save_finding` (new
+findings allowed) + `finish`; triage `explorer` gets file/shell + `finish` only.
+Children never get `task`.
 
 **Recon** (hourly when the queue is empty): `github_search`, `github_repo`, `exa_search`,
 `add_target`, `finish`.
@@ -961,8 +996,10 @@ scan results, searches GitHub (unauthenticated by default, rate-bucketed in SQLi
 the web (Exa's hosted MCP, no key), and adds at most `recon.max_added` targets with a
 written reason. Targets land in the **agent lane**, ordered by the score the agent
 supplies; the prioritized lane is never touched. Adding a repo the queue already knows is
-refused. The pass is bounded by `recon.max_steps` and exits when the budget or candidates
-run out.
+refused. The pass has no default step or wall-clock cap (`recon.max_steps=0`,
+`agent.max_seconds=0`): it exits when the agent calls `finish`, the operator stops it,
+or a global dollar window is reached. `recon.max_added` still limits how many targets
+one pass may add so the queue cannot outgrow the scanner.
 
 **Bounty first, and bounty bookkeeping.** The base prompt ranks a live paid bounty
 programme that covers the repository above every other signal (HackerOne, Bugcrowd,

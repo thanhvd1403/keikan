@@ -48,11 +48,17 @@ class ReviewOnlyLLM:
         pass
 
     def chat(self, messages, tools=None, model=None):
-        assert "source-review agent" in messages[0]["content"], messages[0]["content"][:100]
+        system = messages[0]["content"]
+        assert "source-review agent" in system, system[:100]
         self.step += 1
         self.conn.execute(
             "INSERT INTO llm_calls (job_id, purpose, model, tokens_in, tokens_out) "
             "VALUES (?, 'review', 'empty-stub', 500, 50)", (self.job_id,))
+        if "cross-unit pass" in system:
+            return Reply(text="", tool_calls=[
+                ToolCall(id="e3", name="finish",
+                         arguments={"summary": "cross-unit pass complete"},
+                         raw_arguments="")], finish_reason="tool_calls")
         if self.step == 1:
             return Reply(text="", tool_calls=[
                 ToolCall(id="e1", name="save_finding", arguments={

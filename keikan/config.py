@@ -80,7 +80,7 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     "recon.github_token_env": "KEIKAN_GITHUB_TOKEN",   # optional: raises 10/min to 30/min
     "recon.exa_mcp_url": "https://mcp.exa.ai/mcp",     # free hosted MCP, no key
     "recon.model": "",                # empty = llm.model
-    "recon.max_steps": 14,
+    "recon.max_steps": 0,             # 0 = unlimited
     "recon.max_added": 8,             # a queue that grows 50/night never gets scanned
     # Free-text steering, appended to the recon system prompt. Empty = defaults only.
     "recon.instructions": "",
@@ -107,6 +107,8 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     "review.enabled": True,
     "review.model": "",                  # empty = triage.model or triage.l1_model
     "review.instructions": "",           # free-text steering appended to the review prompt
+    "review.unit_max_files": 12,         # files per review unit (a partition size, not a work cap)
+    "review.unit_max_bytes": 96000,      # bytes per review unit; large dirs are split, never skipped
 
     # --- agent / sandbox ---------------------------------------------------
     "agent.max_steps": 0,                # 0 = unlimited
