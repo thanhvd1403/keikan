@@ -4,12 +4,16 @@ The gate is checked *before* a request leaves the process and reconciled against
 reported usage afterwards. A job that runs out of budget stops triaging; it never
 stops scanning.
 
-Dollar windows are rolling. While spend is under a limit the call is allowed even
-if only a few cents remain (and even if the call's estimated cost may cross the
-limit); the cost is recorded afterwards. Once a limit is reached, a hold row is
-written until the window has fully rolled clear (latest call + window length), so
-the worker waits for the reset instead of re-claiming the job every time old calls
-age off by a few cents. The next call is then rebuilt from the persisted session.
+Dollar windows are tumbling cycles anchored at the first call of a cycle: the 5-hour
+cycle starts when its first call is made and ends 5 hours later, the daily cycle
+starts at the first call of its 24-hour cycle, and the weekly cycle starts at the
+first call of its 7-day cycle. A cycle resets all at once when it ends; calls do not
+slide the end forward and old calls do not make spend partially roll off while a
+cycle is active. A cycle is never extended by hitting the limit: hitting it holds the
+pipeline only until that cycle's own end. While spend is under a limit a call is
+allowed even if only a few cents remain (and even if the call's estimated cost may
+cross the limit); actual cost is recorded afterwards. The next call is refused once
+the cycle's spend is at or over the limit, and a hold row records that cycle's end.
 """
 
 from __future__ import annotations
@@ -30,6 +34,85 @@ def _reset_label(until_ms: int) -> str:
         return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(until_ms / 1000))
     except (OverflowError, OSError, ValueError):
         return str(until_ms)
+
+
+def _save_cycle(conn: sqlite3.Connection, label: str, start_ms: int, end_ms: int) -> None:
+    now = int(time.time() * 1000)
+    conn.execute(
+        """
+        INSERT INTO budget_cycles (window_key, cycle_start_ms, cycle_end_ms, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(window_key) DO UPDATE SET
+          cycle_start_ms = excluded.cycle_start_ms,
+          cycle_end_ms = excluded.cycle_end_ms,
+          updated_at = excluded.updated_at
+        """,
+        (label, int(start_ms), int(end_ms), now),
+    )
+
+
+def _derive_cycle(conn: sqlite3.Connection, seconds: int) -> tuple[int | None, int | None]:
+    """Replay calls into tumbling cycles; return the latest cycle's bounds."""
+    rows = conn.execute(
+        "SELECT created_at FROM llm_calls WHERE status != 'budget_stop' "
+        "ORDER BY created_at, id"
+    ).fetchall()
+    start = end = None
+    span = int(seconds) * 1000
+    for row in rows:
+        ts = int(row["created_at"] or 0) // 1000 * 1000
+        if start is None or ts >= end:
+            start = ts
+            end = ts + span
+    return start, end
+
+
+def window_state(conn: sqlite3.Connection, label: str, seconds: int,
+                 now_ms: int | None = None, *, persist: bool = True) -> dict:
+    """State of one dollar window's current cycle.
+
+    `active` is true while now is inside the cycle anchored at its first call.
+    `spent` and `calls` are the sums for that cycle only; an expired cycle has
+    zero spend until the next call starts a new cycle.
+    """
+    now = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    row = conn.execute(
+        "SELECT cycle_start_ms, cycle_end_ms FROM budget_cycles WHERE window_key = ?",
+        (label,)).fetchone()
+    start = int(row["cycle_start_ms"]) if row else None
+    end = int(row["cycle_end_ms"]) if row else None
+    if start is not None and end is not None:
+        # Direct/legacy inserts after the stored cycle need a fresh replay.
+        latest = conn.execute(
+            "SELECT MAX(created_at) AS ts FROM llm_calls WHERE status != 'budget_stop'"
+        ).fetchone()
+        latest_ts = int(latest["ts"]) if latest and latest["ts"] is not None else None
+        if latest_ts is not None and latest_ts >= end:
+            start, end = _derive_cycle(conn, seconds)
+            if start is not None and persist:
+                _save_cycle(conn, label, start, end)
+    else:
+        start, end = _derive_cycle(conn, seconds)
+        if start is not None and persist:
+            _save_cycle(conn, label, start, end)
+    base = {
+        "label": label, "seconds": int(seconds), "active": False,
+        "start_ms": start, "end_ms": end, "spent": 0.0, "calls": 0,
+    }
+    if start is None or end is None or now < start or now >= end:
+        return base
+    totals = conn.execute(
+        "SELECT COALESCE(SUM(cost_usd), 0) AS spent, COUNT(*) AS calls "
+        "FROM llm_calls WHERE status != 'budget_stop' "
+        "AND created_at >= ? AND created_at < ?",
+        (start, end),
+    ).fetchone()
+    base.update({
+        "active": True,
+        "spent": float(totals["spent"] or 0),
+        "calls": int(totals["calls"] or 0),
+    })
+    return base
 
 
 class Budget:
@@ -62,20 +145,26 @@ class Budget:
                 for label, seconds, key in cfg.COST_WINDOWS]
 
     def spent(self, seconds: int) -> float:
+        """Spend in the active cycle for the window with this length (0 if idle)."""
+        now = int(time.time() * 1000)
+        for label, secs, _key in cfg.COST_WINDOWS:
+            if int(secs) == int(seconds):
+                return float(window_state(self.conn, label, secs, now)["spent"])
         row = self.conn.execute(
             "SELECT COALESCE(SUM(cost_usd), 0) AS c FROM llm_calls "
-            "WHERE created_at >= unixepoch()*1000 - ?",
-            (seconds * 1000,),
+            "WHERE status != 'budget_stop' AND created_at >= unixepoch()*1000 - ?",
+            (int(seconds) * 1000,),
         ).fetchone()
         return float(row["c"] or 0)
 
-    def _latest_call_ms(self, seconds: int) -> int | None:
-        row = self.conn.execute(
-            "SELECT MAX(created_at) AS last FROM llm_calls "
-            "WHERE created_at >= unixepoch()*1000 - ?",
-            (seconds * 1000,),
-        ).fetchone()
-        return int(row["last"]) if row and row["last"] is not None else None
+    def _touch_cycles(self, now_ms: int) -> None:
+        """Start a new cycle for every window whose previous cycle has ended."""
+        for label, seconds, _key in cfg.COST_WINDOWS:
+            state = window_state(self.conn, label, seconds, now_ms)
+            if state["active"]:
+                continue
+            start = (int(now_ms) // 1000) * 1000
+            _save_cycle(self.conn, label, start, start + int(seconds) * 1000)
 
     def _hold(self, label: str) -> sqlite3.Row | None:
         return self.conn.execute(
@@ -99,15 +188,6 @@ class Budget:
 
     def _clear_hold(self, label: str) -> None:
         self.conn.execute("DELETE FROM budget_holds WHERE window_key = ?", (label,))
-
-    def _reset_ms(self, seconds: int, now_ms: int) -> int:
-        """When the window is completely clear of the calls that filled it."""
-        latest = self._latest_call_ms(seconds)
-        if latest is None:
-            return now_ms
-        # created_at is floored to a SQLite second and spent() uses `>=`, so go one
-        # whole second past latest + window to guarantee the latest call is outside.
-        return max(now_ms, (latest // 1000 + seconds + 1) * 1000)
 
     def price_for(self, model: str | None = None) -> dict:
         """Per-1M rates for this model, falling back to the `*` row."""
@@ -145,46 +225,43 @@ class Budget:
         now_ms = int(time.time() * 1000)
         blocked: list[str] = []
         for label, seconds, limit in self.windows():
-            used = self.spent(seconds)
-            hold = self._hold(label)
             if not limit:
+                if self._hold(label) is not None:
+                    self._clear_hold(label)
+                continue
+            state = window_state(self.conn, label, seconds, now_ms)
+            hold = self._hold(label)
+            if not state["active"]:
+                # The cycle ended (or has not started): the window is clear now.
                 if hold is not None:
                     self._clear_hold(label)
                 continue
-            if hold is not None:
-                until_ms = int(hold["until_ms"])
-                limit_changed = abs(float(hold["limit_usd"]) - float(limit)) > 1e-9
-                # A config change or a cleared ledger makes the old hold stale.
-                if limit_changed or until_ms <= now_ms or used <= 0:
-                    self._clear_hold(label)
-                    hold = None
-            if hold is not None:
-                until_ms = int(hold["until_ms"])
-                blocked.append(
-                    f"{label} spend limit reached (${used:.2f} of ${limit:.2f}); "
-                    f"waiting for reset at {_reset_label(until_ms)}"
-                )
-                continue
+            used = float(state["spent"])
             if used >= limit:
-                # Let the call that consumed the last cents run; the *next* call
-                # records this hold and waits until the window has rolled clear.
-                until_ms = self._reset_ms(seconds, now_ms)
-                self._set_hold(
-                    label, limit, until_ms,
-                    f"{label} spend limit reached (${used:.2f} of ${limit:.2f})",
+                until_ms = int(state["end_ms"])
+                reason = (
+                    f"{label} spend limit reached (${used:.2f} of ${limit:.2f})"
                 )
+                if (hold is None or int(hold["until_ms"]) != until_ms
+                        or abs(float(hold["limit_usd"]) - float(limit)) > 1e-9):
+                    self._set_hold(label, limit, until_ms, reason)
                 blocked.append(
                     f"{label} spend limit reached (${used:.2f} of ${limit:.2f}); "
                     f"waiting for reset at {_reset_label(until_ms)}"
                 )
-            # Under the limit: do NOT reserve the estimated call cost. A call is
-            # allowed while any budget remains, even if it crosses the limit; the
+            elif hold is not None:
+                # A stale hold must never block a cycle whose spend is under limit.
+                self._clear_hold(label)
+            # Under the limit (or idle): do NOT reserve the estimated call cost. A call
+            # is allowed while any budget remains, even if it crosses the limit; the
             # actual cost is recorded afterwards and the next call is blocked.
         if blocked:
             raise BudgetStop("; ".join(blocked))
 
     def record(self, usage: Usage, status: str, latency_ms: int,
                model: str | None = None) -> float:
+        if status == "ok":
+            self._touch_cycles(int(time.time() * 1000))
         cost = self.cost_of(usage, model)
         self.conn.execute(
             """

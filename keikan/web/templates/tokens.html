@@ -22,12 +22,12 @@
 <section class="panel">
   <header>
     <h2>Spend limits</h2>
-    <span class="muted mono">rolling windows · hitting one stops all scanning · 0 = no limit</span>
+    <span class="muted mono">cycles start at their first call · hitting one stops all scanning until that cycle ends · 0 = no limit</span>
   </header>
   <div class="body flush">
     <table>
       <thead>
-        <tr><th>window</th><th class="num">spent</th><th class="num">limit</th><th class="num">calls</th><th style="width:34%">used</th></tr>
+        <tr><th>window</th><th class="num">spent</th><th class="num">limit</th><th class="num">calls</th><th>cycle</th><th style="width:28%">used</th></tr>
       </thead>
       <tbody>
       {% for w in windows %}
@@ -36,6 +36,7 @@
           <td class="num {{ 'bad' if w.over }}">{{ w.spent|money }}</td>
           <td class="num muted">{{ w.limit|money if w.limit else '—' }}</td>
           <td class="num muted">{{ w.calls|num }}</td>
+          <td class="mono muted">{% if w.active %}ends {{ w.ends_label }}{% else %}starts on next call{% endif %}</td>
           <td>
             {% if w.limit %}
               <div class="bar"><i style="width: {{ w.pct|round(1) }}%; background: {{ 'var(--red)' if w.over else 'var(--green)' }}"></i></div>

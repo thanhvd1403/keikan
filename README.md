@@ -224,6 +224,9 @@ with no unit file involved. Undo with `tailscale serve --http=80 off`.
 2. **Config → LLM**: set `llm.limit_5h_usd`, `llm.limit_daily_usd`, `llm.limit_weekly_usd`
    to what you are willing to spend (a sane start is `0.5 / 1 / 2`; `0` means unlimited,
    and hitting one stops the whole pipeline rather than producing untriageable scans).
+   Each window is a cycle that starts at its first call (daily = 24h from that call);
+   hitting the cap holds only until that cycle ends, not for a fresh 24h from the limit
+   hit. The Tokens page shows the same cycle spend the gate uses.
 3. **Config → Recon**: `recon.min_stars`, `recon.languages`, and `recon.instructions` —
    free text appended to the recon system prompt, e.g. *"prioritise lower-star repos
    that look like internal tooling; skip anything already popular"*. Hard limits

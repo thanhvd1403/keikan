@@ -387,20 +387,26 @@ def token_report(conn: sqlite3.Connection) -> dict:
     ).fetchone()
 
     now = now_ms()
+    from ..llm.budget import window_state
     windows = []
     for label, seconds, key in cfg.COST_WINDOWS:
         limit = float(cfg.get(conn, key) or 0)
-        row = conn.execute(
-            "SELECT COALESCE(SUM(cost_usd), 0) AS spent, COUNT(*) AS calls "
-            "FROM llm_calls WHERE created_at >= ?",
-            (now - seconds * 1000,),
-        ).fetchone()
-        spent = float(row["spent"] or 0)
+        state = window_state(conn, label, seconds, now, persist=False)
+        spent = float(state["spent"] or 0)
+        end_ms = state.get("end_ms")
+        end_label = ""
+        if state.get("active") and end_ms:
+            end_label = time.strftime("%Y-%m-%d %H:%M:%S",
+                                      time.localtime(int(end_ms) / 1000))
         windows.append({
             "label": label, "seconds": seconds, "limit": limit, "spent": spent,
-            "calls": int(row["calls"] or 0),
+            "calls": int(state["calls"] or 0),
             "pct": min(100.0, spent / limit * 100) if limit else 0.0,
             "over": bool(limit) and spent >= limit,
+            "active": bool(state.get("active")),
+            "cycle_start": state.get("start_ms"),
+            "cycle_end": end_ms,
+            "ends_label": end_label,
         })
 
     by_job = conn.execute(

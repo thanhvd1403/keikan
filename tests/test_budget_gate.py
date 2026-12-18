@@ -8,6 +8,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from keikan import config as cfg, db, status  # noqa: E402
 from keikan.queue import pump  # noqa: E402
+from keikan.web.queries import token_report  # noqa: E402
 from keikan.worker import runner  # noqa: E402
 from keikan.worker.job import budget_park, spend_stop  # noqa: E402
 
@@ -27,6 +28,7 @@ def reset(limit=0.0, spent=0.0):
     cfg.set_value(conn, "llm.limit_5h_usd", limit)
     conn.execute("DELETE FROM llm_calls")
     conn.execute("DELETE FROM budget_holds")
+    conn.execute("DELETE FROM budget_cycles")
     if spent:
         conn.execute(
             "INSERT INTO llm_calls (job_id, purpose, model, tokens_in, tokens_out, "
@@ -64,7 +66,7 @@ print("T4 the window freeing lifts the lock by itself")
 reset(limit=0.10, spent=0.05)
 check("under the limit => clear", status.scan_block(conn) == "")
 
-print("T4b a hit window holds until reset instead of retrying on tiny roll-offs")
+print("T4b a hit cycle holds until its own 24h/5h end, not latest call + window")
 reset(limit=0.10)
 conn.execute(
     "INSERT INTO llm_calls (job_id, purpose, model, tokens_in, tokens_out, cost_usd, "
@@ -77,24 +79,50 @@ conn.execute(
 conn.commit()
 block1 = status.scan_block(conn)
 hold = conn.execute("SELECT * FROM budget_holds WHERE window_key = '5-hour'").fetchone()
+cycle = conn.execute(
+    "SELECT * FROM budget_cycles WHERE window_key = '5-hour'").fetchone()
+now_ms = conn.execute("SELECT unixepoch()*1000").fetchone()[0]
 check("hit window blocks with a reset time",
       "5-hour" in block1 and "waiting for reset" in block1 and hold is not None,
       (block1, dict(hold) if hold else None))
+check("reset is the cycle end anchored at the first call, not latest + 5h",
+      cycle is not None and hold is not None
+      and cycle["cycle_end_ms"] - cycle["cycle_start_ms"] == 5 * 3600 * 1000
+      and hold["until_ms"] == cycle["cycle_end_ms"]
+      and hold["until_ms"] < now_ms + 5 * 3600 * 1000 - 3 * 3600 * 1000,
+      (dict(hold) if hold else None, dict(cycle) if cycle else None))
 check("pump refuses while the hold is active", pump(conn, owner="gate-test") is None)
 check("hold survives status checks", conn.execute(
     "SELECT COUNT(*) FROM budget_holds WHERE window_key = '5-hour'").fetchone()[0] == 1)
-# Simulate the older call rolling off: spend is now 0.06 < 0.10, but the
-# window that was hit has not reset, so the hold must still block.
+# Simulate the cycle end passing: calls and cycle bounds move back 5h together.
+conn.execute("UPDATE llm_calls SET created_at = created_at - 5*3600*1000")
 conn.execute(
-    "UPDATE llm_calls SET created_at = unixepoch()*1000 - ? WHERE cost_usd = 0.05",
-    (5 * 3600 * 1000 + 1000,))
+    "UPDATE budget_cycles SET cycle_start_ms = cycle_start_ms - 5*3600*1000, "
+    "cycle_end_ms = cycle_end_ms - 5*3600*1000 WHERE window_key = '5-hour'")
 conn.commit()
-block2 = status.scan_block(conn)
-check("partial roll-off does not reopen the gate",
-      "waiting for reset" in block2, block2)
-conn.execute("UPDATE budget_holds SET until_ms = unixepoch()*1000 - 1")
+check("after the cycle ends the gate clears", status.scan_block(conn) == "")
+check("expired hold removed", conn.execute(
+    "SELECT COUNT(*) FROM budget_holds WHERE window_key = '5-hour'").fetchone()[0] == 0)
+
+print("T4c UI spend follows the same anchored cycle as the gate")
+reset(limit=0)
+cfg.set_value(conn, "llm.limit_daily_usd", 0.50)
+conn.execute("DELETE FROM llm_calls")
+conn.execute("DELETE FROM budget_cycles")
+for cost, seconds_ago in ((0.90, 30 * 3600), (0.80, 23 * 3600), (0.10, 5 * 3600)):
+    conn.execute(
+        "INSERT INTO llm_calls (job_id, purpose, model, tokens_in, tokens_out, "
+        "cost_usd, created_at) VALUES (NULL, 'review', 'm', 1, 1, ?, "
+        "unixepoch()*1000 - ?)", (cost, seconds_ago * 1000))
 conn.commit()
-check("after reset the gate clears", status.scan_block(conn) == "")
+report = token_report(conn)
+daily = next(w for w in report["windows"] if w["label"] == "daily")
+check("UI shows only the current cycle's spend (not rolling old-cycle calls)",
+      abs(daily["spent"] - 0.10) < 1e-9 and daily["calls"] == 1
+      and daily["active"] and not daily["over"], daily)
+check("gate agrees the current cycle is under the daily limit",
+      status.scan_block(conn) == "" and conn.execute(
+          "SELECT COUNT(*) FROM budget_holds").fetchone()[0] == 0)
 
 print("T5 a missing key blocks the same way")
 reset()

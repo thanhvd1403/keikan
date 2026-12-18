@@ -85,9 +85,9 @@ KEYS: dict[str, str] = {
     "llm.timeout_s": "Abort a single completion after this many seconds (default 300).",
     "llm.max_output_tokens": "Output cap for one completion; 0 = no cap (max_tokens is omitted).",
     "llm.pricing": "Per-1M-token prices, used only when the provider reports no cost. '*' is the fallback.",
-    "llm.limit_5h_usd": "Rolling 5-hour spend cap. At the cap, all scanning stops. 0 = unlimited.",
-    "llm.limit_daily_usd": "Rolling 24-hour spend cap. At the cap, all scanning stops. 0 = unlimited.",
-    "llm.limit_weekly_usd": "Rolling 7-day spend cap. At the cap, all scanning stops. 0 = unlimited.",
+    "llm.limit_5h_usd": "5h spend cap; cycle starts at first call. At cap, scanning waits for cycle end. 0 = unlimited.",
+    "llm.limit_daily_usd": "Daily spend cap; cycle starts at first call. At cap, scanning waits for cycle end. 0 = unlimited.",
+    "llm.limit_weekly_usd": "Weekly spend cap; cycle starts at first call. At cap, scanning waits for cycle end. 0 = unlimited.",
     "agent.context_tokens": "Compaction threshold in estimated tokens; 0 = never compact.",
     "agent.compact_keep_tokens": "Newest conversation tokens kept verbatim beside a compaction summary.",
 

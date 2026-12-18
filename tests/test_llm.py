@@ -26,6 +26,7 @@ def check(label, cond, extra=""):
 def reset_budget():
     conn.execute("UPDATE jobs SET tokens_used = 0, token_budget = 1000000 WHERE id = 2")
     conn.execute("DELETE FROM budget_holds")
+    conn.execute("DELETE FROM budget_cycles")
     conn.commit()
 
 
@@ -159,6 +160,7 @@ print("T5 dollar windows")
 reset_budget()
 conn.execute("DELETE FROM llm_calls")
 conn.execute("DELETE FROM budget_holds")
+conn.execute("DELETE FROM budget_cycles")
 conn.commit()
 
 
@@ -167,6 +169,8 @@ def add_call(cost, seconds_ago):
         "INSERT INTO llm_calls (job_id, purpose, model, tokens_in, tokens_out, cost_usd, "
         "created_at) VALUES (2, 'triage', 'm', 1, 1, ?, unixepoch()*1000 - ?)",
         (cost, seconds_ago * 1000))
+    # Direct inserts bypass Budget.record, so let the next check replay the cycles.
+    conn.execute("DELETE FROM budget_cycles")
     conn.commit()
 
 
@@ -202,6 +206,7 @@ cfg.set_value(conn, "llm.limit_daily_usd", 0)
 cfg.set_value(conn, "llm.limit_weekly_usd", 0.02)
 conn.execute("DELETE FROM llm_calls")
 conn.execute("DELETE FROM budget_holds")
+conn.execute("DELETE FROM budget_cycles")
 conn.commit()
 add_call(0.5, 8 * 86400)       # outside 7 days: must not count
 w3 = LLM(conn, "triage", job_id=2)
@@ -215,10 +220,11 @@ try:
 except BudgetStop as exc:
     check("weekly stops", "weekly" in str(exc), str(exc)[:70])
 
-print("T6 remaining cents can be used; a crossed limit holds until reset")
+print("T6 remaining cents can be used; a crossed limit holds until that cycle's end")
 reset_budget()
 conn.execute("DELETE FROM llm_calls")
 conn.execute("DELETE FROM budget_holds")
+conn.execute("DELETE FROM budget_cycles")
 conn.commit()
 add_call(0.004, 60)
 cfg.set_value(conn, "llm.limit_5h_usd", 0.02)
@@ -229,6 +235,10 @@ cfg.set_value(conn, "llm.pricing", [{"model": "*", "in": 1000.0, "out": 1000.0,
 w5 = LLM(conn, "triage", job_id=2)
 check("call allowed under limit even if estimate would cross",
       w5._check_budget(4000) is None)
+# The cycle is anchored at the first call (~60s ago), so its end is ~4h59m away,
+# not a fresh 5 hours from the call that crossed the limit.
+cycle = conn.execute("SELECT * FROM budget_cycles WHERE window_key = '5-hour'").fetchone()
+first_ms = cycle["cycle_start_ms"] if cycle else 0
 add_call(0.020, 0)             # the call actually crossed the 0.02 limit
 try:
     w5._check_budget(100)
@@ -237,42 +247,47 @@ except BudgetStop as exc:
     check("next call blocked after crossing",
           "5-hour" in str(exc) and "waiting for reset" in str(exc), str(exc)[:80])
 hold = conn.execute("SELECT * FROM budget_holds WHERE window_key = '5-hour'").fetchone()
-check("hold records reset time", hold is not None and hold["until_ms"] > conn.execute(
-    "SELECT unixepoch()*1000").fetchone()[0], dict(hold) if hold else None)
+check("hold records this cycle's end, not latest call + 5h",
+      hold is not None and first_ms > 0
+      and hold["until_ms"] == first_ms + 5 * 3600 * 1000
+      and hold["until_ms"] < conn.execute(
+          "SELECT unixepoch()*1000").fetchone()[0] + 5 * 3600 * 1000 - 30_000,
+      dict(hold) if hold else None)
 
-print("T6b hold stays until reset even when old calls partially roll off")
+print("T6b a cycle resets at its first call + window; stale holds never outlive it")
 reset_budget()
 conn.execute("DELETE FROM llm_calls")
 conn.execute("DELETE FROM budget_holds")
+conn.execute("DELETE FROM budget_cycles")
 conn.commit()
 cfg.set_value(conn, "llm.limit_5h_usd", 0.02)
-add_call(0.004, 60)            # recent, stays in the window
-add_call(0.020, 4 * 3600)      # older, expires sooner
+add_call(0.004, 60)
+add_call(0.020, 4 * 3600)      # earlier call anchors the same 5h cycle
 w6 = LLM(conn, "triage", job_id=2)
 try:
     w6._check_budget(100)
     check("limit hit creates hold", False)
 except BudgetStop:
     check("limit hit creates hold", True)
-# simulate the older call aging out: spend is now below the limit, but the
-# window that was hit has not reset yet.
+cycle = conn.execute("SELECT * FROM budget_cycles WHERE window_key = '5-hour'").fetchone()
+check("5h cycle spans exactly 5h from its first call",
+      cycle is not None
+      and cycle["cycle_end_ms"] - cycle["cycle_start_ms"] == 5 * 3600 * 1000)
+# Simulate the cycle's end passing: spend enters the next cycle as zero and the
+# old hold is stale, so the gate must clear immediately.
 conn.execute(
-    "UPDATE llm_calls SET created_at = unixepoch()*1000 - ? WHERE cost_usd = ?",
-    (5 * 3600 * 1000 + 1000, 0.020))
+    "UPDATE llm_calls SET created_at = created_at - 5*3600*1000")
+conn.execute(
+    "UPDATE budget_cycles SET cycle_start_ms = cycle_start_ms - 5*3600*1000, "
+    "cycle_end_ms = cycle_end_ms - 5*3600*1000 WHERE window_key = '5-hour'")
 conn.commit()
-try:
-    w6._check_budget(100)
-    check("partial roll-off does not resume the job", False)
-except BudgetStop as exc:
-    check("partial roll-off does not resume the job", "waiting for reset" in str(exc),
-          str(exc)[:80])
-# after the reset time passes, the hold clears and calls run again.
-conn.execute("UPDATE budget_holds SET until_ms = unixepoch()*1000 - 1")
-conn.commit()
-check("after reset the gate clears", w6._check_budget(100) is None)
+check("after cycle end the gate clears", w6._check_budget(100) is None)
 hold_after = conn.execute(
     "SELECT * FROM budget_holds WHERE window_key = '5-hour'").fetchone()
 check("expired hold removed", hold_after is None)
+state = conn.execute("SELECT * FROM budget_cycles WHERE window_key = '5-hour'").fetchone()
+check("expired cycle reports zero spend", state is not None
+      and w6.spent(5 * 3600) == 0.0)
 
 print("T7 unconfigured reports why")
 cfg.set_value(conn, "llm.base_url", "")

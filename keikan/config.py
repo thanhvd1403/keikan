@@ -53,8 +53,9 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
         {"model": "*", "in": 0.0, "out": 0.0, "cache_read": 0.0, "cache_write": 0.0},
     ],
 
-    # Dollar windows. 0 = no limit. Rolling windows, not calendar: a budget that
-    # resets at midnight punishes the operator for running at 23:50.
+    # Dollar windows. 0 = no limit. Each window is a tumbling cycle anchored at its
+    # first call: daily starts at its first call and ends 24h later, not calendar
+    # midnight and not 24h from the moment the limit is hit.
     "llm.limit_5h_usd": 0.0,
     "llm.limit_daily_usd": 0.0,
     "llm.limit_weekly_usd": 0.0,
@@ -138,7 +139,8 @@ DEFAULTS: dict[str, Any] = {    # --- queue ------------------------------------
     "notify.max_per_hour": 12,
 }
 
-# Dollar windows, shared by the budget gate and the tokens page. Rolling, not calendar.
+# Dollar cycles, shared by the budget gate and the tokens page. Each cycle starts
+# at its first call, not at calendar midnight or when the limit is hit.
 COST_WINDOWS = (
     ("5-hour", 5 * 3600, "llm.limit_5h_usd"),
     ("daily", 24 * 3600, "llm.limit_daily_usd"),

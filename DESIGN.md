@@ -815,7 +815,8 @@ Hard rules (enforced in code, not in the prompt):
   `BudgetStop` ends the session; a job that lost the LLM is handed back to the queue
   without spending an attempt. A `budget_stop` row is written to `llm_calls`.
 - The dollar windows (`llm.limit_5h_usd`, `llm.limit_daily_usd`, `llm.limit_weekly_usd`,
-  rolling) stop **everything**: the queue pump refuses to start, recon is skipped, and a
+  tumbling cycles anchored at each cycle's first call) stop **everything**: the queue
+  pump refuses to start, recon is skipped, and a
   job whose verification hits the limit with candidates still pending is parked instead
   of completed. A scan whose candidates can never be judged is wasted CPU, so the
   deterministic stages are not an exception. If phase 1 is already complete and the
@@ -899,18 +900,27 @@ fallback row) so a non-OpenCode gateway still gets a number. Everything else abo
 usage shape falls back to the OpenAI spelling, where `prompt_tokens` *includes* cache
 reads; that is normalised to uncached input at the edge so the formula never changes.
 
-Limits are dollar amounts over rolling windows: `llm.limit_5h_usd`, `llm.limit_daily_usd`,
-`llm.limit_weekly_usd` (0 = no limit). Before every call the adapter only asks whether a
-window is already at or over its limit; it does **not** reserve the call's estimated
-cost, so a call is still allowed when only a few cents remain (and may cross the limit;
-actual provider cost is recorded afterwards). Once a window is hit, the next call is
-refused and a `budget_holds` row records the reset time (one full window past the latest
-call in the window). While the hold is active the whole pipeline stays stopped —
-`status.scan_block()` reports it with the reset time, the pump refuses to start, and the
-worker does not re-claim the parked job as old calls partially roll off — so there is
-one park event, not a `review.start`/`job.budget` loop. After the hold expires, the next
-claim rebuilds the next LLM call from the persisted session. `triage.enabled=false`
-remains the explicit way to run deterministic scans with no LLM at all.
+Limits are dollar amounts over tumbling cycles: `llm.limit_5h_usd`,
+`llm.limit_daily_usd`, `llm.limit_weekly_usd` (0 = no limit). Each window's cycle starts
+at its **first call** and lasts its window length (5h / 24h / 7d); a cycle resets all at
+once at that end, rather than rolling from the latest call or starting a fresh 24h hold
+when the limit is exceeded. `budget_cycles` stores the current cycle bounds and is
+updated only when a cycle starts; calls recorded in the cycle are summed against it.
+The dashboard's spend table and the gate call the same `window_state()` helper, so the
+spend shown is the current cycle's spend and the gate never holds while that number is
+below the limit. Before every call the adapter only asks whether the current cycle is
+at or over its limit; it does **not** reserve the call's estimated cost, so a call is
+still allowed when only a few cents remain (and may cross the limit; actual provider
+cost is recorded afterwards). Once the cycle is hit, the next call is refused and a
+`budget_holds` row records the cycle's end as the reset time. While the hold is active
+the whole pipeline stays stopped — `status.scan_block()` reports it with the reset
+time, the pump refuses to start, and the worker does not re-claim the parked job as new
+calls arrive — so there is one park event, not a `review.start`/`job.budget` loop. A
+stale hold is cleared immediately when its cycle expired, its limit changed, or the
+current cycle's spend is under limit. After the cycle ends, the next claim rebuilds the
+next LLM call from the persisted session; the next call starts the next cycle.
+`triage.enabled=false` remains the explicit way to run deterministic scans with no LLM
+at all.
 
 ---
 
