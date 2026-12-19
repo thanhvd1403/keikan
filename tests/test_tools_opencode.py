@@ -7,6 +7,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 from keikan import config as cfg, db, sandbox  # noqa: E402
 from keikan.agent import Tools, loop  # noqa: E402
+from keikan.agent import tools as agent_tools  # noqa: E402
 from keikan.agent.tools import Workspace, WorkspaceError, register  # noqa: E402
 from keikan.llm import Reply, ToolCall  # noqa: E402
 
@@ -116,6 +117,73 @@ check("grep caps at 100 matches with truncation notice",
       and "(Results truncated. Consider using a more specific path or pattern.)" in gcap,
       gcap.splitlines()[:2])
 
+print("R3b ripgrep backend, fallback parity, and ast-grep structural search")
+ws.write("work/.github/hidden.js", "needle\n")
+ws.write("work/node_modules/skipped.js", "needle\n")
+rg_bin = agent_tools._find_binary("rg")
+if rg_bin:
+    calls = {"rg": 0}
+    original_run = agent_tools.run_proc
+
+    def spy_run(*args, **kwargs):
+        calls["rg"] += 1
+        return original_run(*args, **kwargs)
+
+    agent_tools.run_proc = spy_run
+    try:
+        rgout = ws.grep("needle", "work", include="*.js")
+    finally:
+        agent_tools.run_proc = original_run
+    check("grep uses the ripgrep backend when installed", calls["rg"] >= 1,
+          (rg_bin, calls))
+else:
+    rgout = ""
+    print("  note: ripgrep not installed here; exercising Python fallback only")
+    rgout = ws.grep("needle", "work", include="*.js")
+check("ripgrep finds hidden files and skips node_modules",
+      "Found 2 matches" in rgout and "work/.github/hidden.js:" in rgout
+      and "work/g1.js:" in rgout and "node_modules" not in rgout, rgout)
+
+original_find = agent_tools._find_binary
+agent_tools._find_binary = lambda name: None if name == "rg" else original_find(name)
+try:
+    pyout = ws.grep("needle", "work", include="*.js")
+finally:
+    agent_tools._find_binary = original_find
+check("Python fallback matches ripgrep behavior",
+      "Found 2 matches" in pyout and "work/.github/hidden.js:" in pyout
+      and "work/g1.js:" in pyout and "node_modules" not in pyout, pyout)
+
+ws.write("work/look.txt", "abc\n")
+lookout = ws.grep(r"(?<=a)b", "work", include="look.txt")
+check("lookbehind regex still works when ripgrep rejects it",
+      "Found 1 matches" in lookout and "Line 1: abc" in lookout, lookout)
+
+ws.write("work/struct.py", "eval(name)\neval( name )\nsafe(name)\n")
+aout = ws.ast_grep("eval($X)", "python", "work", include="struct.py")
+check("ast_grep returns structural matches grouped by path",
+      "Found 2 matches" in aout and "work/struct.py:" in aout
+      and "Line 1: eval(name)" in aout and "Line 2: eval( name )" in aout, aout)
+aone = ws.ast_grep("eval($X)", "python", "work/struct.py")
+check("ast_grep accepts a file path and include filter",
+      "Found 2 matches" in aone, aone)
+anone = ws.ast_grep("nomatch($X)", "python", "work", include="struct.py")
+check("ast_grep empty result matches grep message", anone == "No files found", anone)
+ok_pat, msg_pat = raises(lambda: ws.ast_grep("", "python"), "pattern")
+check("ast_grep requires pattern", ok_pat, msg_pat)
+ok_lang, msg_lang = raises(lambda: ws.ast_grep("eval($X)", "", "work"), "lang")
+check("ast_grep requires lang", ok_lang, msg_lang)
+ok_bad, msg_bad = raises(lambda: ws.ast_grep("eval($X)", "not-a-lang", "work"),
+                         "lang")
+check("ast_grep reports unsupported language clearly", ok_bad, msg_bad)
+agent_tools._find_binary = lambda name: None if name in ("ast-grep", "sg") else original_find(name)
+try:
+    ok_missing, msg_missing = raises(lambda: ws.ast_grep("eval($X)", "python", "work"),
+                                     "not installed")
+finally:
+    agent_tools._find_binary = original_find
+check("ast_grep asks for installation when binary is missing", ok_missing, msg_missing)
+
 print("R4 write/edit: OpenCode parameters, replaceAll, errors, CRLF")
 wres = ws.write("work/notes.md", "hello\nworld\n")
 check("write returns OpenCode success text", wres == "Wrote file successfully.", wres)
@@ -141,6 +209,8 @@ tools = Tools()
 register(ws, tools)
 schemas = {s["function"]["name"]: s["function"]["parameters"]["properties"]
            for s in tools.openai()}
+required = {s["function"]["name"]: set(s["function"]["parameters"]["required"])
+            for s in tools.openai()}
 check("read schema uses OpenCode parameters",
       set(schemas["read"]) >= {"filePath", "offset", "limit"}, schemas["read"])
 check("grep schema uses OpenCode parameters",
@@ -152,6 +222,13 @@ check("edit schema uses OpenCode parameters",
       schemas["edit"])
 check("bash schema uses OpenCode parameters",
       set(schemas["bash"]) >= {"command", "timeout", "workdir"}, schemas["bash"])
+check("ast_grep schema exposes pattern/lang/path/include",
+      set(schemas["ast_grep"]) >= {"pattern", "lang", "path", "include"}
+      and required["ast_grep"] >= {"pattern", "lang"}, schemas["ast_grep"])
+check("ast_grep is callable through the registry",
+      "Found 2 matches" in tools.call("ast_grep", {
+          "pattern": "eval($X)", "lang": "python", "path": "work",
+          "include": "struct.py"}))
 bout = tools.call("bash", {"command": "pwd", "workdir": "repo", "timeout": 5000})
 check("bash runs in requested workdir", "repo" in bout and "exit" not in bout, bout)
 check("bash default output is plain text",

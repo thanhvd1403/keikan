@@ -102,7 +102,7 @@ Rules that keep it safe:
     agent/
       loop.py               # tool-calling loop; unlimited limits, background message hook
       session.py            # durable OpenCode-style session + message store
-      tools.py              # OpenCode-style read / grep / write / edit / bash + path contract
+      tools.py              # OpenCode-style read / grep / write / edit / bash + ast_grep + path contract
       subagents.py          # OpenCode-inspired background tasks + task/task_cancel tools
     queue/
       model.py              # vocabulary, eligibility and slot reads
@@ -687,7 +687,7 @@ values are not migrated (the operator reset the old database) and a fresh schema
 `true`/`false` directly.
 
 **Stage 1 — batched verification.** The main verification agent gets `read`, `grep`,
-`write`, `edit`, `bash`, `save_finding`, `task`, `task_cancel` and `finish`. It
+`ast_grep`, `write`, `edit`, `bash`, `save_finding`, `task`, `task_cancel` and `finish`. It
 receives at most `triage.batch_size` candidates (default 15; 0 = all pending) best
 severity first, and must save a verdict for every assigned fingerprint. `finish` is
 rejected while an assigned candidate is still `pending` or a background task is still
@@ -908,7 +908,11 @@ when the limit is exceeded. `budget_cycles` stores the current cycle bounds and 
 updated only when a cycle starts; calls recorded in the cycle are summed against it.
 The dashboard's spend table and the gate call the same `window_state()` helper, so the
 spend shown is the current cycle's spend and the gate never holds while that number is
-below the limit. Before every call the adapter only asks whether the current cycle is
+below the limit. The Tokens table's **reset limit** dropdown posts one chosen window to
+`/tokens/reset`; `reset_window()` moves only that row's cycle start to now (clearing
+only its hold, keeping `llm_calls` history for audit, and logging `budget.reset`), and
+the table footer shows each active cycle's relative time until reset instead of an
+absolute end date. Before every call the adapter only asks whether the current cycle is
 at or over its limit; it does **not** reserve the call's estimated cost, so a call is
 still allowed when only a few cents remain (and may cross the limit; actual provider
 cost is recorded afterwards). Once the cycle is hit, the next call is refused and a
@@ -929,8 +933,8 @@ at all.
 Tools are Python functions with JSON schemas, registered per session. Main and child
 surfaces do not share state:
 
-**Verification main** (one scan slot, one job, one batch): `read`, `grep`, `write`,
-`edit`, `bash`, `save_finding`, `task`, `task_cancel`, `finish`.
+**Verification main** (one scan slot, one job, one batch): `read`, `grep`, `ast_grep`,
+`write`, `edit`, `bash`, `save_finding`, `task`, `task_cancel`, `finish`.
 
 **Review cross-unit main** (one job, after all units are done): file/shell tools +
 `save_finding` (new `tool='agent'` findings as `true` or `uncertain`) + `finish`. It has
@@ -964,11 +968,23 @@ repo-relative) instead of absolute host paths, and `repo/` stays read-only.
   at 2000 lines / 50 KB (`50 KB` footer tells the next `offset`); EOF shows the total
   line count. Files are streamed page by page, so there is no whole-file memory read.
 - **`grep`** (`pattern`, optional `path` default `repo/`, optional `include` like
-  `*.js` or `*.{ts,tsx}`) is a case-sensitive regex search. It returns OpenCode's
-  grouped output: `Found N matches` (with `(more matches available)` when capped),
-  `<path>:` then `  Line N: text`; at 100 matches it stops and prints the
+  `*.js` or `*.{ts,tsx}`) is a case-sensitive regex search. When `rg` is installed it
+  runs ripgrep (`--json --hidden --no-ignore`, one thread, 1 MB file limit) with
+  explicit exclusions matching the Python walker's skip dirs; if `rg` is absent or
+  rejects a Python-supported regex (e.g. look-around), it falls back to the Python
+  walker so existing patterns keep working. Both paths return OpenCode's grouped
+  output: `Found N matches` (with `(more matches available)` when capped), `<path>:`
+  then `  Line N: text`; at 100 matches it stops and prints the
   `(Results truncated. Consider using a more specific path or pattern.)` notice.
   Empty results return `No files found`.
+- **`ast_grep`** (`pattern`, `lang`, optional `path` default `repo/`, optional `include`)
+  runs the installed `ast-grep` binary in structural search mode (`--json=stream`,
+  single-threaded, clean environment, 30 s timeout) using tree-sitter patterns such as
+  `eval($X)` or `db.query($Q, $$$ARGS)`. It returns the same grouped output as `grep`
+  (up to 100 matches) with the matched source line, reports unsupported languages and
+  pattern parse errors clearly, and is available to verification, review units,
+  cross-unit review, verifier/explorer children and unit reviewers. `grep` stays the
+  ripgrep-backed regex tool; `ast_grep` is the structural alternative.
 - **`write`** (`filePath`, `content`) overwrites/creates a file under `work/` and
   returns `Wrote file successfully.`; `repo/` is refused.
 - **`edit`** (`filePath`, `oldString`, `newString`, optional `replaceAll`) performs

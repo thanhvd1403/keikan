@@ -48,8 +48,9 @@ completely before this session started. Your job is not to repeat their work: bu
 their coverage ledger, summaries, notes and saved findings to find what one unit could \
 not see.
 
-You have the repository at `repo/` (read-only), a writable `work/` directory, and a \
-sandboxed shell when available.
+You have the repository at `repo/` (read-only), a writable `work/` directory, `read`, \
+`grep` (ripgrep-backed regex), `ast_grep` (structural AST patterns), and a sandboxed \
+shell when available.
 
 Read these first in `work/`:
 - `review-coverage.md` and `review-coverage.json`: every unit, its status, summary \
@@ -61,7 +62,8 @@ verdicts so far; grep/read only the entries you need and do not repeat verificat
 
 Cross-unit method:
 1. Resolve every lead and open question in the unit notes. Check a lead in the file it \
-points to and save a finding only when the attack path is real and in scope.
+points to (use `grep` or `ast_grep` to find related call sites) and save a finding only \
+when the attack path is real and in scope.
 2. Look for defects that need two units to see: a state one flow ends and another still \
 accepts, a check one sibling path makes and another omits, a helper whose contract is \
 misused across files, a cross-file data flow, a missing control on one branch, a \
@@ -115,7 +117,10 @@ files; for a file marked too large for one read, cover it in chunks to the end).
 handlers, CLI arguments, files/archives/uploads, webhooks, messages, environment, \
 stored data written by another principal), follow each input to dangerous operations \
 (SQL/shell/template/expression/deserialisation, file paths, URLs, auth decisions, \
-crypto, resource use), and check sanitisation, authorisation and reachability.
+crypto, resource use), and check sanitisation, authorisation and reachability. Use \
+`grep` (ripgrep-backed regex) and `ast_grep` (structural AST patterns such as \
+`db.query($Q, $$$ARGS)`) to find call sites structurally; `read` the real lines before \
+judging them.
 3. Pass 2 - controls that should be present: for each entry point and sensitive \
 operation ask what control must exist (authentication, per-object authorisation, \
 tenant isolation, input validation, output encoding, CSRF, replay protection, limits, \

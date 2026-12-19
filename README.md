@@ -91,7 +91,7 @@ for `requires-python >=3.12` — install 3.12 first or use a newer base image.
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-venv git bubblewrap debootstrap jq
+sudo apt install -y python3 python3-venv git bubblewrap debootstrap jq ripgrep
 sudo useradd --system --home /opt/keikan --shell /usr/sbin/nologin keikan
 sudo git clone https://github.com/thanhvd1403/keikan /opt/keikan
 sudo chown -R keikan:keikan /opt/keikan
@@ -120,6 +120,11 @@ sudo cp ops/keikan-web.service ops/keikan-worker.service \
 sudo systemctl daemon-reload
 sudo systemctl enable --now keikan-web keikan-worker keikan-update.path
 ```
+
+Existing VMs should also run `sudo apt install -y ripgrep` once: the worker prefers the
+`rg` binary for the agent `grep` tool (falling back to the Python walker if it is absent),
+and the self-update path does not run `apt install` for you. The `ast_grep` structural
+search tool uses the ast-grep binary already installed with the worker.
 
 Both services read `/etc/keikan/env` (`EnvironmentFile=`): the pump asks "is there a
 usable LLM?" before it starts anything, so the web process needs the same key as the
@@ -226,7 +231,9 @@ with no unit file involved. Undo with `tailscale serve --http=80 off`.
    and hitting one stops the whole pipeline rather than producing untriageable scans).
    Each window is a cycle that starts at its first call (daily = 24h from that call);
    hitting the cap holds only until that cycle ends, not for a fresh 24h from the limit
-   hit. The Tokens page shows the same cycle spend the gate uses.
+   hit. The Tokens page shows the same cycle spend the gate uses, with a relative reset
+   time under the table, and its **reset limit** dropdown starts a fresh cycle for just
+   the chosen 5-hour / daily / weekly row (call history is kept for audit).
 3. **Config → Recon**: `recon.min_stars`, `recon.languages`, and `recon.instructions` —
    free text appended to the recon system prompt, e.g. *"prioritise lower-star repos
    that look like internal tooling; skip anything already popular"*. Hard limits
@@ -272,8 +279,8 @@ checkpoint keeps it until it resumes, so scans and copies are not repeated), and
 `scan.cache_cap_mb`. Both are relative to the directory holding `state.db`, i.e.
 `/var/lib/keikan/jobs` and `/var/lib/keikan/cache/repos` on the VM. The copy is refused
 below `sandbox.min_free_mb` (1500 MB), so leave that much headroom on that partition — if
-it ever runs out, triage loses its shell but keeps read/grep/write/edit and the job
-still finishes.
+it ever runs out, triage loses its shell but keeps read/grep/ast_grep/write/edit and the
+job still finishes.
 
 ## Updating
 
@@ -336,7 +343,7 @@ cache can stay.
 | Target | jobs, findings, recon signals (advisory, bounty + bounty detail / "no bounty"), one timeline of scan + LLM + shell activity |
 | Findings | filter by triage / severity / capability |
 | Finding | severity, verdict, the agent's write-up, evidence citations, snippet, verdict history |
-| Tokens | per-day and per-job spend against the daily ceiling |
+| Tokens | per-window spend/limits with a per-row reset dropdown and relative reset times, plus per-day and per-job spend |
 | Config | edit any key as JSON, validated before it is stored |
 | Extensions | register skills / tools / MCP servers, enable or disable |
 

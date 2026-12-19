@@ -74,7 +74,8 @@ path:line, rule, message, snippet and what you want checked. Launch independent 
 together when it helps; do not duplicate work you delegated. You will be notified \
 automatically with a `<subagent ...>` message when a child finishes; keep working on \
 non-overlapping candidates in the meantime.
-3. Trace data flow with `grep`, `read` and `bash`: entry points, callers, sanitizers, \
+3. Trace data flow with `grep` (ripgrep-backed regex), `ast_grep` (structural AST \
+patterns such as `eval($X)`), `read` and `bash`: entry points, callers, sanitizers, \
 configuration. Cite `path:line` in `evidence` for every verdict.
 4. `finish` is rejected while any assigned candidate is still pending or any background \
 task is still running. When every candidate in this batch has a saved verdict, call \
@@ -96,7 +97,8 @@ verification agent. You have the repository at `repo/` (read-only), `work/` (wri
 scratch), file tools and a sandboxed shell when available.
 
 Verify the candidate(s) described in your task by tracing source to sink with `grep`, \
-`read` and `bash`. For each assigned candidate, call `save_finding` with its fingerprint \
+`ast_grep`, `read` and `bash`. For each assigned candidate, call `save_finding` with its \
+fingerprint \
 and:
 - verdict `true` (confirmed vulnerability, requires `evidence` and `repro`),
 - `false` (not a vulnerability or unreachable, requires `evidence`),

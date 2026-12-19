@@ -25,14 +25,17 @@ the agent must cite `repo/...` and must not see host paths.
 from __future__ import annotations
 
 import fnmatch
+import json
 import os
 import pathlib
 import re
 import sqlite3
+import sys
 import uuid
 
 from .. import config as cfg
 from .. import sandbox
+from ..proc import run as run_proc, which
 
 # OpenCode read/truncate limits (packages/opencode/src/tool/read.ts and truncate.ts).
 READ_DEFAULT_LIMIT = 2000
@@ -295,15 +298,8 @@ class Workspace:
             fh.write(updated)
         return "Edit applied successfully."
 
-    # ------------------------------------------------------------ grep
-    def grep(self, pattern: str, path: str = "", include: str | None = None, *,
-             limit: int = GREP_LIMIT) -> str:
-        if not pattern:
-            raise WorkspaceError("pattern is required")
-        try:
-            rx = re.compile(pattern)
-        except re.error as exc:
-            raise WorkspaceError(f"bad regex: {exc}") from exc
+    # ------------------------------------------------------------ search
+    def _search_base(self, path: str) -> pathlib.Path:
         raw_path = (path or "").strip()
         if raw_path in ("", ".", "repo", "repo/", "work", "work/"):
             base = self.repo if raw_path in ("", ".", "repo", "repo/") else self.work
@@ -311,12 +307,62 @@ class Workspace:
             base = self.resolve(raw_path, allow_root=True)
         if not base.exists():
             raise WorkspaceError(f"File not found: {self.display(base)}")
+        return base
+
+    def grep(self, pattern: str, path: str = "", include: str | None = None, *,
+             limit: int = GREP_LIMIT) -> str:
+        if not pattern:
+            raise WorkspaceError("pattern is required")
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise WorkspaceError(f"bad regex: {exc}") from exc
+        base = self._search_base(path)
+        limit = max(1, int(limit or GREP_LIMIT))
+        rg = _find_binary("rg")
+        if rg:
+            result = self._grep_ripgrep(rg, pattern, base, include, limit)
+            if result is not None:
+                return result
+        return self._grep_python(pattern, base, include, limit)
+
+    def _grep_ripgrep(self, rg: str, pattern: str, base: pathlib.Path,
+                      include: str | None, limit: int) -> str | None:
+        if base.is_file():
+            cwd, target = base.parent, base.name
+        else:
+            cwd, target = base, "."
+        argv = [rg, "--json", "--hidden", "--no-ignore", "--color", "never",
+                "--threads", "1", "--max-filesize", "1M"]
+        for pat in _include_patterns(include):
+            argv += ["--glob", pat]
+        # Keep parity with the Python walker: explicit excluded directories, even
+        # when a repository's ignore rules would hide more or less than SKIP_DIRS.
+        for name in sorted(SKIP_DIRS):
+            argv += ["--glob", f"!**/{name}/**"]
+        argv += ["--", pattern, target]
+        res = run_proc(argv, cwd=cwd, env=_tool_env(), timeout_s=30,
+                       max_output_bytes=4 * 1024 * 1024)
+        if res.timed_out:
+            raise WorkspaceError(
+                "grep timed out after 30s; narrow path/include or simplify the pattern")
+        # Exit 2 means ripgrep rejected the pattern/path (e.g. look-around); fall back
+        # to Python's regex engine so supported patterns keep working.
+        if res.exit_code not in (0, 1):
+            return None
+        hits, truncated = _parse_rg_json(res.stdout, cwd, self, limit)
+        if res.truncated and hits:
+            truncated = True
+        return _format_hits(hits, truncated, limit)
+
+    def _grep_python(self, pattern: str, base: pathlib.Path,
+                     include: str | None, limit: int) -> str:
+        rx = re.compile(pattern)
         if base.is_file():
             files = [base]
         else:
             files = list(_walk(base))[:8000]
         matcher = _include_matcher(include)
-        limit = max(1, int(limit or GREP_LIMIT))
         hits: list[tuple[str, int, str]] = []
         truncated = False
         for file in files:
@@ -346,23 +392,52 @@ class Workspace:
                 continue
             if truncated:
                 break
-        if not hits:
-            return "No files found"
-        total = len(hits)
-        has_more = truncated or total == limit
-        output = [f"Found {total} matches{' (more matches available)' if has_more else ''}"]
-        current = ""
-        for display_path, line_no, text in hits:
-            if display_path != current:
-                if current:
-                    output.append("")
-                current = display_path
-                output.append(f"{display_path}:")
-            output.append(f"  Line {line_no}: {text}")
-        if truncated:
-            output.append("")
-            output.append("(Results truncated. Consider using a more specific path or pattern.)")
-        return "\n".join(output)
+        return _format_hits(hits, truncated, limit)
+
+    def ast_grep(self, pattern: str, lang: str, path: str = "",
+                 include: str | None = None, *, limit: int = GREP_LIMIT) -> str:
+        """Structural search via the installed ast-grep binary (tree-sitter AST)."""
+        if not pattern:
+            raise WorkspaceError("pattern is required")
+        lang = str(lang or "").strip()
+        if not lang:
+            raise WorkspaceError("lang is required (e.g. python, javascript, go)")
+        exe = _find_binary("ast-grep") or _find_binary("sg")
+        if not exe:
+            raise WorkspaceError(
+                "ast-grep is not installed on this host; use grep/read instead")
+        base = self._search_base(path)
+        limit = max(1, int(limit or GREP_LIMIT))
+        if base.is_file():
+            cwd, target = base.parent, base.name
+        else:
+            cwd, target = base, "."
+        argv = [exe, "run", "--pattern", pattern, "--lang", lang,
+                "--json=stream", "--color", "never", "--threads", "1"]
+        for pat in _include_patterns(include):
+            argv += ["--globs", pat]
+        argv += ["--", target]
+        res = run_proc(argv, cwd=cwd, env=_tool_env(), timeout_s=30,
+                       max_output_bytes=4 * 1024 * 1024)
+        if res.timed_out:
+            raise WorkspaceError(
+                "ast-grep timed out after 30s; narrow path/include or simplify the pattern")
+        stderr = (res.stderr or "").strip()
+        if res.exit_code not in (0, 1):
+            detail = stderr.splitlines()[0] if stderr else f"exit {res.exit_code}"
+            if "not supported" in stderr or "--lang" in stderr:
+                raise WorkspaceError(
+                    f"unsupported ast-grep language {lang!r}: {detail[:240]}")
+            raise WorkspaceError(f"ast-grep failed: {detail[:300]}")
+        if "ERROR node" in stderr:
+            detail = stderr.splitlines()[0] if stderr else "pattern parse error"
+            raise WorkspaceError(
+                f"ast-grep could not parse the pattern cleanly ({detail[:240]}); "
+                "check the pattern syntax and metavariables such as $X")
+        hits, truncated = _parse_astgrep_json(res.stdout, cwd, self, limit)
+        if res.truncated and hits:
+            truncated = True
+        return _format_hits(hits, truncated, limit)
 
     # ------------------------------------------------------------ bash
     def _resolve_workdir(self, workdir: str) -> str:
@@ -458,6 +533,112 @@ class Workspace:
         return body
 
 
+def _find_binary(name: str) -> str | None:
+    found = which(name)
+    if found:
+        return found
+    here = pathlib.Path(sys.executable).parent
+    for candidate in (here / name, here / f"{name}.exe"):
+        if candidate.exists():
+            return str(candidate)
+    return None
+
+
+def _tool_env() -> dict[str, str]:
+    """Only what a host search binary needs; never API keys or tokens."""
+    keep = ("PATH", "SYSTEMROOT", "TEMP", "TMP", "HOME", "LANG", "LC_ALL")
+    return {k: v for k, v in os.environ.items() if k in keep}
+
+
+def _display_search_path(path_text: str, cwd: pathlib.Path, ws: Workspace) -> str:
+    path = pathlib.Path(path_text)
+    if not path.is_absolute():
+        path = cwd / path
+    try:
+        path = path.resolve()
+    except OSError:
+        pass
+    return ws.display(path)
+
+
+def _parse_rg_json(stdout: str, cwd: pathlib.Path, ws: Workspace,
+                   limit: int) -> tuple[list[tuple[str, int, str]], bool]:
+    hits: list[tuple[str, int, str]] = []
+    truncated = False
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") != "match":
+            continue
+        data = event.get("data") or {}
+        rel = (data.get("path") or {}).get("text") or ""
+        if not rel:
+            continue
+        text_data = data.get("lines") or {}
+        text = str(text_data.get("text") or "").rstrip("\r\n")
+        if len(text) > MAX_LINE_LENGTH:
+            text = text[:MAX_LINE_LENGTH] + "..."
+        hits.append((_display_search_path(rel, cwd, ws),
+                     int(data.get("line_number") or 0), text))
+        if len(hits) >= limit:
+            truncated = True
+            break
+    return hits, truncated
+
+
+def _parse_astgrep_json(stdout: str, cwd: pathlib.Path, ws: Workspace,
+                        limit: int) -> tuple[list[tuple[str, int, str]], bool]:
+    hits: list[tuple[str, int, str]] = []
+    truncated = False
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        rel = item.get("file") or ""
+        if not rel:
+            continue
+        start = ((item.get("range") or {}).get("start") or {})
+        line_no = int(start.get("line") or 0) + 1
+        text = str(item.get("lines") or "").rstrip("\r\n")
+        if "\r" in text or "\n" in text:
+            text = " ".join(text.split())
+        if len(text) > MAX_LINE_LENGTH:
+            text = text[:MAX_LINE_LENGTH] + "..."
+        hits.append((_display_search_path(rel, cwd, ws), line_no, text))
+        if len(hits) >= limit:
+            truncated = True
+            break
+    return hits, truncated
+
+
+def _format_hits(hits: list[tuple[str, int, str]], truncated: bool,
+                 limit: int) -> str:
+    if not hits:
+        return "No files found"
+    total = len(hits)
+    has_more = truncated or total == limit
+    output = [f"Found {total} matches{' (more matches available)' if has_more else ''}"]
+    current = ""
+    for display_path, line_no, text in hits:
+        if display_path != current:
+            if current:
+                output.append("")
+            current = display_path
+            output.append(f"{display_path}:")
+        output.append(f"  Line {line_no}: {text}")
+    if truncated:
+        output.append("")
+        output.append("(Results truncated. Consider using a more specific path or pattern.)")
+    return "\n".join(output)
+
+
 def _walk(base: pathlib.Path):
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
@@ -477,15 +658,20 @@ def _expand_braces(pattern: str, budget: int = 64) -> list[str]:
     return out[:budget]
 
 
-def _include_matcher(include: str | None):
+def _include_patterns(include: str | None) -> list[str]:
     if not include:
-        return None
+        return []
     patterns = []
     for chunk in str(include).split(","):
         chunk = chunk.strip()
         if chunk:
             patterns.extend(p[2:] if p.startswith("./") else p
                             for p in _expand_braces(chunk))
+    return patterns
+
+
+def _include_matcher(include: str | None):
+    patterns = _include_patterns(include)
     if not patterns:
         return None
 
@@ -531,7 +717,7 @@ def _looks_binary(path: pathlib.Path) -> bool:
 
 
 def register(workspace: Workspace, tools) -> None:
-    """Attach the five file/shell tools to a registry."""
+    """Attach the file, search and shell tools to a registry."""
 
     def read(args: dict) -> str:
         path = args.get("filePath", args.get("path", ""))
@@ -550,6 +736,14 @@ def register(workspace: Workspace, tools) -> None:
     def grep(args: dict) -> str:
         return workspace.grep(args.get("pattern", ""), args.get("path", "") or "",
                               args.get("include"))
+
+    def ast_grep(args: dict) -> str:
+        return workspace.ast_grep(
+            args.get("pattern", ""),
+            args.get("lang", args.get("language", "")) or "",
+            args.get("path", "") or "",
+            args.get("include"),
+        )
 
     def bash(args: dict) -> str:
         return workspace.bash(args.get("command", ""), args.get("timeout"),
@@ -576,12 +770,13 @@ def register(workspace: Workspace, tools) -> None:
         read, ["filePath"])
     tools.add(
         "grep",
-        "Fast content search tool that works with any codebase size. Searches file "
-        "contents with a regular expression (case-sensitive) and returns grouped file "
-        "paths, line numbers and matching lines (up to 100 matches). Filter files with "
-        "`include` (e.g. \"*.js\", \"*.{ts,tsx}\"). Paths are relative to the job root; "
-        "`path` defaults to `repo/`. Use `bash` with `rg` if you need counts; use `read` "
-        "to inspect a matching file.",
+        "Fast content search tool that works with any codebase size (ripgrep backend "
+        "when installed, Python fallback otherwise). Searches file contents with a "
+        "regular expression (case-sensitive) and returns grouped file paths, line "
+        "numbers and matching lines (up to 100 matches). Filter files with `include` "
+        "(e.g. \"*.js\", \"*.{ts,tsx}\"). Paths are relative to the job root; `path` "
+        "defaults to `repo/`. Prefer `ast_grep` for structural code patterns, use "
+        "`read` to inspect a matching file, and `bash` if you need counts.",
         {"pattern": {"type": "string",
                      "description": "The regex pattern to search for in file contents"},
          "path": {"type": "string",
@@ -590,6 +785,28 @@ def register(workspace: Workspace, tools) -> None:
                      "description": "File pattern to include in the search "
                                     "(e.g. \"*.js\", \"*.{ts,tsx}\")"}},
         grep, ["pattern"])
+    tools.add(
+        "ast_grep",
+        "Structural code search using ast-grep tree-sitter patterns. Unlike regex, "
+        "patterns match code structure and ignore formatting: use metavariables such "
+        "as `$X` (one node) and `$$$ARGS` (zero or more nodes), e.g. pattern "
+        "`eval($X)` with lang `python`, or `exec($X, $$$ARGS)` with lang `javascript`. "
+        "Returns grouped file paths, line numbers and matched source lines (up to 100 "
+        "matches). Paths are relative to the job root; `path` defaults to `repo/`; "
+        "filter files with `include` (e.g. \"*.py\", \"*.{ts,tsx}\").",
+        {"pattern": {"type": "string",
+                     "description": "The ast-grep structural pattern "
+                                    "(e.g. \"eval($X)\", \"db.query($Q, $$$ARGS)\")"},
+         "lang": {"type": "string",
+                  "description": "Language for parsing the pattern and files, e.g. "
+                                 "python, javascript, typescript, tsx, go, rust, "
+                                 "ruby, java, c, cpp, csharp, php, bash"},
+         "path": {"type": "string",
+                  "description": "The directory or file to search in. Defaults to repo/."},
+         "include": {"type": "string",
+                     "description": "File pattern to include in the search "
+                                    "(e.g. \"*.js\", \"*.{ts,tsx}\")"}},
+        ast_grep, ["pattern", "lang"])
     tools.add(
         "bash",
         "Executes a given bash command with optional timeout, ensuring proper handling "
