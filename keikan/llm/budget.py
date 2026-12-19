@@ -67,6 +67,33 @@ def _derive_cycle(conn: sqlite3.Connection, seconds: int) -> tuple[int | None, i
     return start, end
 
 
+def reset_window(conn: sqlite3.Connection, label: str,
+                 now_ms: int | None = None, *, actor: str = "web") -> dict:
+    """Start one dollar window's cycle fresh now and clear its hold.
+
+    Only the chosen window moves; other windows keep their cycles and holds. The
+    boundary is the exact reset time in milliseconds so calls recorded earlier in the
+    same second stay out of the new cycle. Call history in ``llm_calls`` is kept for
+    audit and old cycles remain represented by those rows.
+    """
+    windows = {name: int(seconds) for name, seconds, _key in cfg.COST_WINDOWS}
+    if label not in windows:
+        raise ValueError(
+            f"unknown spend window {label!r}; expected one of {', '.join(windows)}")
+    start = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    end = start + windows[label] * 1000
+    from .. import db
+    from ..events import log_event
+
+    with db.tx(conn):
+        _save_cycle(conn, label, start, end)
+        conn.execute("DELETE FROM budget_holds WHERE window_key = ?", (label,))
+        log_event(conn, "budget.reset", actor,
+                  {"window_key": label, "cycle_start_ms": start, "cycle_end_ms": end})
+    return {"label": label, "start_ms": start, "end_ms": end,
+            "seconds": windows[label]}
+
+
 def window_state(conn: sqlite3.Connection, label: str, seconds: int,
                  now_ms: int | None = None, *, persist: bool = True) -> dict:
     """State of one dollar window's current cycle.

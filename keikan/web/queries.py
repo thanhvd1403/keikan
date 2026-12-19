@@ -394,10 +394,6 @@ def token_report(conn: sqlite3.Connection) -> dict:
         state = window_state(conn, label, seconds, now, persist=False)
         spent = float(state["spent"] or 0)
         end_ms = state.get("end_ms")
-        end_label = ""
-        if state.get("active") and end_ms:
-            end_label = time.strftime("%Y-%m-%d %H:%M:%S",
-                                      time.localtime(int(end_ms) / 1000))
         windows.append({
             "label": label, "seconds": seconds, "limit": limit, "spent": spent,
             "calls": int(state["calls"] or 0),
@@ -406,7 +402,6 @@ def token_report(conn: sqlite3.Connection) -> dict:
             "active": bool(state.get("active")),
             "cycle_start": state.get("start_ms"),
             "cycle_end": end_ms,
-            "ends_label": end_label,
         })
 
     by_job = conn.execute(

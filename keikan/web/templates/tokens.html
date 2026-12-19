@@ -22,12 +22,25 @@
 <section class="panel">
   <header>
     <h2>Spend limits</h2>
-    <span class="muted mono">cycles start at their first call · hitting one stops all scanning until that cycle ends · 0 = no limit</span>
+    <div class="panel-tools">
+      <span class="muted mono">cycles start at their first call · hitting one stops all scanning until it ends · 0 = no limit</span>
+      <details class="reset-menu">
+        <summary class="btn danger reset-trigger">reset limit</summary>
+        <div class="reset-options">
+          {% for w in windows %}
+          <form method="post" action="/tokens/reset">
+            <input type="hidden" name="window" value="{{ w.label }}">
+            <button type="submit" title="Start a fresh {{ w.label }} cycle now; call history is kept for audit">reset {{ w.label }}</button>
+          </form>
+          {% endfor %}
+        </div>
+      </details>
+    </div>
   </header>
   <div class="body flush">
     <table>
       <thead>
-        <tr><th>window</th><th class="num">spent</th><th class="num">limit</th><th class="num">calls</th><th>cycle</th><th style="width:28%">used</th></tr>
+        <tr><th>window</th><th class="num">spent</th><th class="num">limit</th><th class="num">calls</th><th style="width:32%">used</th></tr>
       </thead>
       <tbody>
       {% for w in windows %}
@@ -36,7 +49,6 @@
           <td class="num {{ 'bad' if w.over }}">{{ w.spent|money }}</td>
           <td class="num muted">{{ w.limit|money if w.limit else '—' }}</td>
           <td class="num muted">{{ w.calls|num }}</td>
-          <td class="mono muted">{% if w.active %}ends {{ w.ends_label }}{% else %}starts on next call{% endif %}</td>
           <td>
             {% if w.limit %}
               <div class="bar"><i style="width: {{ w.pct|round(1) }}%; background: {{ 'var(--red)' if w.over else 'var(--green)' }}"></i></div>
@@ -48,6 +60,11 @@
         </tr>
       {% endfor %}
       </tbody>
+      <tfoot>
+        <tr>
+          <td colspan="5" class="reset-line muted mono">next reset: {% for w in windows %}{{ w.label }} {% if w.active %}in {{ w.cycle_end|countdown }}{% else %}starts on next call{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</td>
+        </tr>
+      </tfoot>
     </table>
   </div>
 </section>

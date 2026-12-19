@@ -47,6 +47,27 @@ def _ago(ms: int | None) -> str:
     return f"in {text}" if future else f"{text} ago"
 
 
+def _countdown(ms: int | None, now_ms: int | None = None) -> str:
+    """Relative time until a future timestamp, e.g. ``in 4h 58m`` helper."""
+    if ms is None:
+        return "—"
+    now = time.time() * 1000 if now_ms is None else float(now_ms)
+    remaining = int(ms) - int(now)
+    if remaining <= 0:
+        return "now"
+    seconds = (remaining + 999) // 1000
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
+    minutes, seconds = divmod(seconds, 60)
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {seconds}s"
+    return f"{seconds}s"
+
+
 def _money(value: float | None) -> str:
     if not value:
         return "$0.00"
@@ -217,6 +238,7 @@ def asset_v(name: str) -> str:
 env.globals["asset_v"] = asset_v
 env.filters["ts"] = _ts
 env.filters["ago"] = _ago
+env.filters["countdown"] = _countdown
 env.filters["money"] = _money
 env.filters["num"] = _num
 env.filters["kb"] = _kb

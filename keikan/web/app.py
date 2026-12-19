@@ -196,7 +196,9 @@ def tokens_page(request: Request) -> HTMLResponse:
     with conn_ctx() as conn:
         report = queries.token_report(conn)
         conf = cfg.load(conn)
-    return html("tokens.html", page="tokens", conf=conf, **report)
+    return html("tokens.html", page="tokens", conf=conf, **report,
+                msg=request.query_params.get("msg", ""),
+                err=request.query_params.get("err", ""))
 
 
 def config_page(request: Request) -> HTMLResponse:
@@ -354,6 +356,21 @@ def _back_path(request: Request) -> str:
     return path if _safe_path(path) else "/"
 
 
+async def tokens_reset(request: Request) -> RedirectResponse:
+    """Start a fresh cycle for one chosen spend-limit row and clear its hold."""
+    from ..llm.budget import reset_window
+
+    form = await read_form(request)
+    window = str(form.get("window", "")).strip()
+    try:
+        with conn_ctx() as conn:
+            info = reset_window(conn, window, actor="web")
+    except ValueError as exc:
+        return RedirectResponse(f"/tokens?err={urllib.parse.quote(str(exc))}", status_code=303)
+    msg = f"{info['label']} limit reset — a fresh cycle starts now"
+    return RedirectResponse(f"/tokens?msg={urllib.parse.quote(msg)}", status_code=303)
+
+
 async def recon_toggle(request: Request) -> RedirectResponse:
     """Recon-only switch: discovery off, the scan queue untouched."""
     try:
@@ -480,6 +497,7 @@ routes = [
     Route("/findings", findings_page),
     Route("/findings/{finding_id:int}", finding_page),
     Route("/tokens", tokens_page),
+    Route("/tokens/reset", tokens_reset, methods=["POST"]),
     Route("/config", config_page),
     Route("/config/set", config_set, methods=["POST"]),
     Route("/extensions", extensions_page),

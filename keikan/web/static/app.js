@@ -105,6 +105,20 @@ function endDrag(event) {
 document.addEventListener("pointerup", endDrag);
 document.addEventListener("pointercancel", endDrag);
 
+/* Reset-limit dropdown: native <details> opens it; close on outside click or Esc. */
+document.querySelectorAll("details.reset-menu").forEach(function (menu) {
+  document.addEventListener("click", function (event) {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+  menu.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && menu.open) {
+      menu.open = false;
+      const summary = menu.querySelector("summary");
+      if (summary) summary.focus();
+    }
+  });
+});
+
 /* ------------------------------------------------------------------ config filter
  * No term: the panels behave normally (collapsed by default, click to open).
  * A term: flatten every panel into one list of matching keys — the group chrome is
