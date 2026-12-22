@@ -30,25 +30,37 @@ COVERAGE_FILE = "review-coverage.json"
 COVERAGE_MD = "review-coverage.md"
 UNIT_NOTES_DIR = "unit-notes"
 
-PLAN_VERSION = 1
+PLAN_VERSION = 2
 DEFAULT_MAX_FILES = 12
 DEFAULT_MAX_BYTES = 96_000
 MAX_CONFIG_BYTES = 32_000
 MAX_READ_BYTES = 32 * 1024 * 1024
 MEAN_LINE_LENGTH = 400
 GENERATED_LISTED = 50
+DATA_TABLE_MIN_BYTES = 64 * 1024
+DATA_TABLE_MIN_ARROWS = 500
 
 VCS_DIRS = {".git", ".hg", ".svn"}
 VENDOR_DIRS = {
     "node_modules", "vendor", "third_party", "thirdparty", "bower_components",
-    ".venv", "venv", "env", ".tox", ".gradle", ".mvn", ".idea", ".vscode",
+    "libs", ".venv", "venv", "env", ".tox", ".gradle", ".mvn", ".idea", ".vscode",
     "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
 }
 GENERATED_DIRS = {
     "dist", "build", "out", "target", "coverage", "htmlcov", ".next", ".nuxt",
     "site-packages", "generated", "gen",
 }
-SKIP_DIRS = VCS_DIRS | VENDOR_DIRS | GENERATED_DIRS
+TEST_DIRS = {
+    "tests", "test", "__tests__", "testdata", "test-data", "fixtures",
+    "__fixtures__",
+}
+SKIP_DIRS = VCS_DIRS | VENDOR_DIRS | GENERATED_DIRS | TEST_DIRS
+TEST_FILE_RE = re.compile(
+    r"(?:\.(?:spec|test)\.[^.]+$|^(?:test_.+|.+_test)\.[^.]+$)", re.I)
+DATA_TABLE_DIRS = (
+    re.compile(r"(^|/)Intl/Data/Resources/"),
+    re.compile(r"^plugins/[^/]+/data/"),
+)
 
 CODE_EXT = {
     "c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "m", "mm", "cs", "fs", "vb",
@@ -119,6 +131,12 @@ def _skip_reason_for_path(path: str) -> str:
     """Reasons that can be decided from the path alone (before reading content)."""
     lower = path.lower()
     name = lower.rsplit("/", 1)[-1]
+    if lower.endswith(".json") and "lang" in lower.split("/")[:-1]:
+        return "translation/localization file"
+    if TEST_FILE_RE.search(name) or "fixture" in name:
+        return "test/spec fixture"
+    if any(rx.search(path) for rx in DATA_TABLE_DIRS):
+        return "data table"
     if name in LOCKFILES or lower.endswith((".lock", ".lockfile")):
         return "lockfile"
     ext = _suffix(path)
@@ -142,6 +160,18 @@ def _line_count(data: bytes) -> int:
     if not data:
         return 0
     return data.count(b"\n") + (0 if data.endswith(b"\n") else 1)
+
+
+def _looks_like_data_table(path: str, data: bytes) -> bool:
+    """Large PHP arrays with no functions/classes are data tables, not code."""
+    if _suffix(path) != "php" or len(data) < DATA_TABLE_MIN_BYTES:
+        return False
+    text = data.decode("utf-8", "replace")
+    if re.search(r"\b(function|class|interface|trait|namespace)\b", text):
+        return False
+    lines = text.splitlines()
+    arrows = sum(1 for line in lines if "=>" in line)
+    return arrows >= DATA_TABLE_MIN_ARROWS and arrows * 100 >= max(1, len(lines)) * 40
 
 
 def _classify(path: str, data: bytes, *, named: bool = False,
@@ -169,6 +199,8 @@ def _classify(path: str, data: bytes, *, named: bool = False,
             return False, "", "not code or configuration"
     if kind == "config" and len(data) > MAX_CONFIG_BYTES and not named:
         return False, "", "large data/config file"
+    if kind == "code" and _looks_like_data_table(path, data):
+        return False, "", "data table"
     return True, kind, ""
 
 
@@ -278,6 +310,7 @@ def build_plan(repo: pathlib.Path, *, commit: str = "",
                 if entry.name in SKIP_DIRS:
                     reason = ("version control" if entry.name in VCS_DIRS else
                               "vendored dependencies" if entry.name in VENDOR_DIRS else
+                              "test/spec fixture" if entry.name in TEST_DIRS else
                               "generated/build output")
                     _add_skip(skipped, reason, rel + "/", kind="directory")
                 else:
@@ -441,12 +474,24 @@ def load_coverage(work: pathlib.Path, plan: dict) -> dict:
 def coverage_totals(plan: dict, coverage: dict) -> dict:
     states = coverage.get("units", {})
     counts = {"pending": 0, "running": 0, "done": 0}
+    done_files = done_lines = done_bytes = 0
     for unit in plan.get("units", []):
         status = str((states.get(unit["id"]) or {}).get("status") or "pending")
-        counts[status if status in counts else "pending"] += 1
+        if status not in counts:
+            status = "pending"
+        counts[status] += 1
+        if status == "done":
+            done_files += len(unit.get("files", []))
+            done_lines += int(unit.get("lines", 0) or 0)
+            done_bytes += int(unit.get("bytes", 0) or 0)
     totals = dict(plan.get("totals") or {})
     totals.update(counts)
-    totals["units"] = len(plan.get("units", []))
+    totals.update({
+        "units": len(plan.get("units", [])),
+        "done_files": done_files,
+        "done_lines": done_lines,
+        "done_bytes": done_bytes,
+    })
     return totals
 
 
@@ -469,8 +514,10 @@ def coverage_markdown(plan: dict, coverage: dict) -> str:
         f"- Commit: `{plan.get('commit') or 'unknown'}`",
         f"- Units: {totals['done']}/{totals['units']} done, "
         f"{totals['running']} running, {totals['pending']} pending",
-        f"- Files reviewed: {totals.get('reviewed_files', 0)} "
-        f"({totals.get('reviewed_lines', 0)} lines, {totals.get('reviewed_bytes', 0)} bytes)",
+        f"- Files reviewed: {totals.get('done_files', 0)} of "
+        f"{totals.get('reviewed_files', 0)} "
+        f"({totals.get('done_lines', 0)} of {totals.get('reviewed_lines', 0)} lines, "
+        f"{totals.get('done_bytes', 0)} of {totals.get('reviewed_bytes', 0)} bytes)",
         f"- Excluded: {totals.get('skipped', 0)} entries (listed below with reasons)",
         f"- Framework: {plan.get('framework', 'unit review')}",
         "",

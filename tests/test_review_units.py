@@ -53,6 +53,20 @@ with tempfile.TemporaryDirectory() as td:
     write(repo, "pkg/a/empty.py", "")
     write(repo, "pkg/a/huge_data.json",
           "\n".join('{"k": "' + "a" * 300 + '"}' for _ in range(120)) + "\n")
+    write(repo, "lang/en.json", '{"Hello": "Hello"}\n')
+    write(repo, "plugins/Demo/lang/en.json", '{"Hello": "Hello"}\n')
+    write(repo, "libs/ThirdParty/Lib.php", "<?php\nfunction vendor_lib() { return 1; }\n")
+    write(repo, "core/Intl/Data/Resources/countries.php",
+          "<?php\nreturn ['AD' => 'Andorra'];\n")
+    write(repo, "plugins/Demo/data/regionMapping.php",
+          "<?php\nreturn ['AD' => ['02' => '02']];\n")
+    write(repo, "plugins/Demo/vue/src/Widget.spec.ts",
+          "export const test = () => expect(1).toBe(1);\n")
+    write(repo, "plugins/Demo/fixtures/sample.php", "<?php\nreturn ['fixture' => 1];\n")
+    write(repo, "pkg/a/table_data.php",
+          "<?php\nreturn [\n"
+          + "".join(f"    'K{i}' => 'some_value_{i}',\n" for i in range(2000))
+          + "];\n")
 
     plan = rp.build_plan(repo, commit="a" * 40, max_files=8, max_bytes=6000)
     units = plan["units"]
@@ -79,11 +93,24 @@ with tempfile.TemporaryDirectory() as td:
           all(p not in reviewed for p in (
               "pkg/a/logo.png", "pkg/a/generated.py", "pkg/a/empty.py",
               "pkg/a/huge_data.json")))
+    check("translation JSON under lang directories is excluded",
+          "lang/en.json" not in reviewed
+          and "plugins/Demo/lang/en.json" not in reviewed)
+    check("bundled libs/, data tables, specs and fixtures are excluded",
+          all(p not in reviewed for p in (
+              "libs/ThirdParty/Lib.php",
+              "core/Intl/Data/Resources/countries.php",
+              "plugins/Demo/data/regionMapping.php",
+              "pkg/a/table_data.php",
+              "plugins/Demo/vue/src/Widget.spec.ts",
+              "plugins/Demo/fixtures/sample.php")),
+          sorted(reviewed))
     reasons = {entry["reason"]: entry["count"] for entry in plan["skipped"]}
     check("every exclusion reason is recorded",
           all(any(word in r for r in reasons) for word in (
               "lockfile", "vendored", "generated/build", "binary", "generated",
-              "empty", "not code", "large data")),
+              "empty", "not code", "large data", "translation", "data table",
+              "test/spec")),
           sorted(reasons))
     check("unit directory grouping is deterministic",
           rp.build_plan(repo, commit="a" * 40, max_files=8, max_bytes=6000)["units"]
@@ -113,9 +140,19 @@ with tempfile.TemporaryDirectory() as td:
     totals = rp.coverage_totals(plan2, cov2)
     check("coverage totals count done and total units",
           totals["done"] == 1 and totals["units"] == len(units), totals)
+    check("coverage totals count files/lines/bytes of done units only",
+          totals["done_files"] == len(units[0]["files"])
+          and totals["done_lines"] == units[0]["lines"]
+          and totals["done_bytes"] == units[0]["bytes"]
+          and totals["reviewed_files"] == len(plan2["files"]),
+          totals)
     md = (work / rp.COVERAGE_MD).read_text(encoding="utf-8")
     check("markdown ledger names unit and excluded reasons",
           first in md and "lockfile" in md and "vendored" in md)
+    check("markdown ledger reports done files out of planned files, not the plan total",
+          f"Files reviewed: {len(units[0]['files'])} of {len(plan2['files'])} "
+          f"({units[0]['lines']} of {plan2['totals']['reviewed_lines']} lines"
+          in md, md.splitlines()[:8])
     expanded = rp.unit_files(plan2, plan2["units"][0])
     check("unit_files expands file metadata",
           expanded and all("path" in f and "lines" in f for f in expanded))
@@ -234,8 +271,9 @@ try:
         max_bytes=cfg.DEFAULTS["review.unit_max_bytes"])[0])
     check("budget stop in a unit stops the pass before cross-unit",
           report1["stopped"] == "budget" and report1["units_done"] == 0
+          and report1["files_reviewed"] == 0
           and not any(c["kind"] == "cross" for c in mode["calls"]),
-          (report1.get("stopped"), report1.get("error")))
+          (report1.get("stopped"), report1.get("error"), report1.get("files_reviewed")))
     check("completed units stay done; the hit unit stays resumable",
           cov1["units"]["u001"]["status"] == "running"
           and all(cov1["units"][u]["status"] == "pending"
@@ -320,6 +358,11 @@ try:
           and set(covered) == {"app/danger.py", "app/main.go", "app/safe.py",
                                "app/web.js"},
           covered)
+    check("unit task asks for focused work and prefers dedicated search/read tools",
+          all("Work efficiently:" in task
+              and "prefer `read`/`grep`/`ast_grep` over shell commands" in task
+              for task in unit_tasks.values()),
+          list(unit_tasks.values())[:1])
     findings_file = env.work / "review-findings.json"
     check("all-findings snapshot includes the unit finding",
           findings_file.is_file()

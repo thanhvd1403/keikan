@@ -63,6 +63,10 @@ for label, text in [("review system", review.SYSTEM),
 check("review system forbids sleep/provenance/PDF side quests",
       "do not sleep" in review.SYSTEM and "audit PDFs" in review.SYSTEM
       and "upstream repositories" in review.SYSTEM)
+check("unit reviewer prompt keeps work in-unit and prefers dedicated tools",
+      "do not audit other units or chase unrelated callers" in review.REVIEWER_SYSTEM
+      and "Prefer `read`, `grep` and `ast_grep` over shell commands" in review.REVIEWER_SYSTEM
+      and "Stop exploring once the two passes" in review.REVIEWER_SYSTEM)
 
 print("\nRESULT:", "all checks passed" if ok else "FAILURES ABOVE")
 sandbox.destroy(conn, env)

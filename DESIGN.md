@@ -723,15 +723,19 @@ pass follows Cloudflare's `security-audit-skill` unit-review workflow (MIT; see
 `THIRD_PARTY_NOTICES.md`). The deterministic planner in
 `keikan/worker/review_plan.py` walks the checkout and classifies every file: code
 extensions, configuration/template/CI/agent-instruction files and shebang scripts are
-reviewable; vendored/dependency directories, VCS metadata, generated/minified/binary/
-lock files, docs and oversized data files are excluded, and **every directory/file
-exclusion is recorded with a reason**. Reviewable files are partitioned into
-non-overlapping units, keeping directories together where possible and splitting a
-large directory into parts; `review.unit_max_files` (12) and
+reviewable; vendored/dependency directories (including `vendor/` and bundled `libs/`),
+VCS metadata, generated/minified/binary/lock files, docs, oversized data files,
+translation JSON under `lang/` directories, test/spec/fixture files, and pure data
+tables (e.g. `Intl/Data/Resources/`, `plugins/*/data/`, large PHP array dumps) are
+excluded, and **every directory/file exclusion is recorded with a reason**. Reviewable
+files are partitioned into non-overlapping units, keeping directories together where
+possible and splitting a large directory into parts; `review.unit_max_files` (12) and
 `review.unit_max_bytes` (96000) size the units only — they are a partition, not a cap
 on how much work the pass may do. The immutable plan is `work/review-plan.json`; its
 mutable coverage ledger is `work/review-coverage.json` plus
-`work/review-coverage.md`.
+`work/review-coverage.md`. The ledger's `Files reviewed` line counts only files in
+units whose status is `done`, out of the planned total; `coverage_totals` exposes those
+as `done_files` / `done_lines` / `done_bytes` alongside the plan totals.
 
 Every unit gets its own persisted `review-unit` child session with its own LLM client
 and SQLite connection. A unit reviewer reads all files of its unit completely, makes
@@ -739,7 +743,13 @@ two passes (input-to-sink data flow, then absent/uneven controls), builds on
 `work/triage-results.json` without repeating stage-1 verification, writes
 `work/unit-notes/<unit>.md` (covered files, findings, leads for other units, open
 questions), saves new findings as `true` (evidence and repro required) or `uncertain`
-(evidence required) with `tool='agent'`, and calls `finish`. Units are independent and
+(evidence required) with `tool='agent'`, and calls `finish`. Unit prompts keep the
+reviewer inside its unit: files outside the unit are read only for a concrete contract
+or call site needed to judge its files, unrelated callers and other units are not
+audited, the dedicated `read`/`grep`/`ast_grep` tools are preferred over shell
+exploration, and the reviewer is told to stop once the two passes, evidence and notes
+are complete (there is still no hard step cap; the dollar windows remain the brake).
+Units are independent and
 run up to `agent.max_subagents` at a time (default 2; 0 runs them sequentially so
 coverage is never disabled). Because every reviewed file belongs to exactly one unit
 and the ledger keeps completed units `done` across retries/resumes, a unit is never
@@ -763,8 +773,8 @@ prompt. Review runs offline (`bash_net` forced off) and is steered to read only 
 checkout, not upstream downloads, audit PDFs, or sleeps. `review.model` picks its model
 and `review.instructions` appends operator steering to both unit and cross-unit
 sessions, like `recon.instructions`. The report includes `units_total`, `units_done`,
-`files_reviewed` and `files_excluded` (plus the plan/ledger paths under the job's
-`work/` directory while it is kept).
+`files_reviewed` (files in `done` units) and `files_excluded` (plus the plan/ledger
+paths under the job's `work/` directory while it is kept).
 
 Hard rules (enforced in code, not in the prompt):
 

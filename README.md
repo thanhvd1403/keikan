@@ -247,10 +247,15 @@ with no unit file involved. Undo with `tailscale serve --http=80 off`.
    made, and the queue is allowed to start even without a key.
 6. **Config → Review**: `review.enabled` defaults on and runs the separate source-review
    pass after every scanner candidate has a verdict. It follows Cloudflare's
-   unit-review workflow: a deterministic planner splits all code and configuration files
-   into non-overlapping units (`work/review-plan.json`), one independent reviewer reads
-   each unit completely, and a coverage ledger (`work/review-coverage.md` /
-   `review-coverage.json`) records every unit and every exclusion with a reason. After
+   unit-review workflow: a deterministic planner splits reviewable code and
+   configuration files into non-overlapping units (`work/review-plan.json`). It excludes
+   translation JSON under `lang/` directories, bundled third-party `libs/`, test/spec
+   and fixture files, pure data tables, vendored/generated trees, docs and lockfiles;
+   every exclusion is recorded with a reason. One independent reviewer reads each unit
+   completely, with prompts that keep it inside its unit, prefer `read`/`grep`/`ast_grep`
+   over shell exploration and stop once its two passes and notes are done. A coverage
+   ledger (`work/review-coverage.md` / `review-coverage.json`) records every unit and
+   reports files reviewed from `done` units only. After
    all units are done, a cross-unit pass resolves leads and checks cross-file defects;
    it reads `work/triage-results.json` / `work/review-findings.json` and the per-unit
    notes instead of repeating unit work. Review runs offline and resumes unfinished

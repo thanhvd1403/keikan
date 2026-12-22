@@ -105,10 +105,18 @@ unit of a repository audit. You have the repository at `repo/` (read-only), `wor
 (writable scratch), file tools and a sandboxed shell when available.
 
 The audit is divided into non-overlapping units. Review ONLY the files listed for your \
-unit, and read every one of them completely. You may read a file outside your unit \
-when you need its contract to judge a call, but report a defect whose cause is outside \
-your unit in your notes as a lead instead of reviewing that file. Your unit has not \
-been reviewed by anyone else, and no other reviewer will read your files.
+unit, and read every one of them completely. Read a file outside your unit only when a \
+concrete contract or call site is needed to judge one of your files; do not audit other \
+units or chase unrelated callers. Report a defect whose cause is outside your unit in \
+your notes as a lead instead of reviewing that file. Your unit has not been reviewed by \
+anyone else, and no other reviewer will read your files.
+
+Scope and efficiency:
+- Prefer `read`, `grep` and `ast_grep` over shell commands for reading and searching; \
+use `bash` only when those tools cannot do the job. Do not re-read files or repeat the \
+same search.
+- Stop exploring once the two passes, required evidence and notes are complete. No step \
+limit is imposed, but that is not a target to exhaust.
 
 Method:
 1. Read every file of your unit completely (use `read` with offset/limit for long \
@@ -306,6 +314,10 @@ def _unit_task(plan: dict, unit: dict, target, job, env) -> str:
     lines.append("Stage-1 verification results for every scanner candidate are in "
                  "`work/triage-results.json`; read or grep only the entries for your "
                  "files and do not repeat that verification.")
+    lines.append("Work efficiently: stay within this unit (read outside it only for a "
+                 "concrete contract or call site you must judge), prefer "
+                 "`read`/`grep`/`ast_grep` over shell commands, and record other-unit "
+                 "observations as leads for the cross-unit pass.")
     lines.append("Write your notes to `work/unit-notes/" + unit["id"] + ".md` "
                  "(`## Covered files`, `## Findings`, `## Leads for other units`, "
                  "`## Open questions`), then call `finish` with a concise summary.")
@@ -708,9 +720,10 @@ def run_review(conn: sqlite3.Connection, job, target, repo, env, *,
                 unit_stopped = "error"
                 unit_error = unit_error or (
                     f"unit {res.get('unit_id', '?')}: {res.get('error') or st}")
+        with cov_lock:
+            totals = rp.coverage_totals(plan, coverage)
         if unit_stopped == "done":
             with cov_lock:
-                totals = rp.coverage_totals(plan, coverage)
                 left = [uid for uid, st in coverage.get("units", {}).items()
                         if st.get("status") != "done"]
             if left:
@@ -733,10 +746,9 @@ def run_review(conn: sqlite3.Connection, job, target, repo, env, *,
                 "summary": "",
                 "error": unit_error,
                 "session_id": session.id,
-                "units_total": len(plan.get("units", [])),
-                "units_done": sum(1 for st in coverage.get("units", {}).values()
-                                  if st.get("status") == "done"),
-                "files_reviewed": plan.get("totals", {}).get("reviewed_files", 0),
+                "units_total": totals.get("units", len(plan.get("units", []))),
+                "units_done": totals.get("done", 0),
+                "files_reviewed": totals.get("done_files", 0),
                 "files_excluded": plan.get("totals", {}).get("skipped", 0),
             }
             log_event(conn, "review.done", "agent", {
@@ -816,7 +828,7 @@ def run_review(conn: sqlite3.Connection, job, target, repo, env, *,
             "session_id": session.id,
             "units_total": totals.get("units", 0),
             "units_done": totals.get("done", 0),
-            "files_reviewed": totals.get("reviewed_files", 0),
+            "files_reviewed": totals.get("done_files", 0),
             "files_excluded": totals.get("skipped", 0),
             "resumed": resumed,
         }
